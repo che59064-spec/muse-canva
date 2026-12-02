@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.space-build/
+
+# 用户数据 — 绝不开源
+app.db
+app.db-*
+gen-inbox/
+*-seeds/
+*.local
+.env
+.env.*

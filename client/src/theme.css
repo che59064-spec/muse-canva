@@ -1,0 +1,282 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #101013;
+  --surface: #1b1b1f;
+  --surface-2: #232329;
+  --text: #f2f0ea;
+  --dim: #8e8e96;
+  --border: #2c2c31;
+  --accent: #ffb020;
+  --accent-ink: #1a1405;
+  --danger: #ff5c5c;
+  --radius: 12px;
+  /* react.dev-style frosted glass (dark): a LOW-alpha translucent base so
+     the canvas genuinely shows through, a strong backdrop blur +
+     saturation lift doing the frosting, a thin bright edge, and light
+     effects on top — a diagonal specular sheen (--glass-sheen), a sharp
+     top rim light (--glass-highlight), a bottom inner shade for depth
+     (--glass-shade) and a soft outer halo (--glass-glow). */
+  --glass: rgba(23, 24, 30, 0.4);
+  --glass-strong: rgba(23, 24, 30, 0.58);
+  --glass-border: rgba(255, 255, 255, 0.22);
+  --glass-fill: rgba(255, 255, 255, 0.07);
+  --glass-fill-hover: rgba(255, 255, 255, 0.12);
+  --glass-highlight: rgba(255, 255, 255, 0.3);
+  --glass-sheen: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.05) 34%,
+    rgba(255, 255, 255, 0) 58%
+  );
+  --glass-shade: rgba(0, 0, 0, 0.28);
+  --glass-glow: rgba(255, 255, 255, 0.05);
+  /* Peak color of the diagonal highlight that sweeps across icon
+     buttons on hover (see the jelly/hover block below). */
+  --icon-sheen: rgba(255, 255, 255, 0.32);
+  --panel-shadow: rgba(0, 0, 0, 0.45);
+  /* Canvas + media tokens. Every surface that used to hard-code a dark
+     value (dot grid, unselected edge stroke, media matte, thumbnail
+     well, text-input fill, hairline dividers, error tints, minimap
+     node swatches) reads one of these, so the light theme below only
+     has to re-point the tokens — no component branches on the theme. */
+  --canvas-dot: #2e2e35;
+  --edge: #5b5b66;
+  --matte: #000000;
+  --media-ring: rgba(255, 255, 255, 0.2);
+  --media-shadow: rgba(0, 0, 0, 0.45);
+  --thumb-bg: rgba(0, 0, 0, 0.3);
+  --input-bg: rgba(0, 0, 0, 0.25);
+  --input-border: rgba(255, 255, 255, 0.15);
+  --divider: rgba(255, 255, 255, 0.15);
+  --notice-bg: rgba(42, 23, 23, 0.7);
+  --notice-text: #ffb4b4;
+  --error-text: #ff9d9d;
+  --minimap-node-image: #7a7a85;
+  --minimap-node-gen: rgba(242, 240, 234, 0.75);
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+/* Light theme （白色画布）: same token names, light values. Applied by
+   setting data-theme="light" on the app root (App.tsx); the choice is
+   a per-device display preference persisted in localStorage only —
+   it never enters the board document. Overlays that sit ON media
+   (video header bars, loading/error scrims, param badges) deliberately
+   keep their dark scrims in both themes: they float over arbitrary
+   photos/videos, where white text on a dark scrim is the readable
+   option regardless of canvas color. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f6f4;
+  --surface: #ffffff;
+  --surface-2: #ececea;
+  --text: #1d1d20;
+  --dim: #6d6d75;
+  --border: #d9d9d4;
+  --accent: #e08c00;
+  --accent-ink: #1a1405;
+  --danger: #d92d20;
+  --glass: rgba(255, 255, 255, 0.45);
+  --glass-strong: rgba(255, 255, 255, 0.66);
+  --glass-border: rgba(20, 20, 30, 0.16);
+  --glass-fill: rgba(20, 20, 30, 0.055);
+  --glass-fill-hover: rgba(20, 20, 30, 0.1);
+  --glass-highlight: rgba(255, 255, 255, 0.9);
+  --glass-sheen: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.75) 0%,
+    rgba(255, 255, 255, 0.25) 34%,
+    rgba(255, 255, 255, 0) 58%
+  );
+  --glass-shade: rgba(30, 30, 45, 0.08);
+  --glass-glow: rgba(90, 100, 130, 0.08);
+  --icon-sheen: rgba(255, 255, 255, 0.85);
+  --panel-shadow: rgba(30, 30, 45, 0.16);
+  --canvas-dot: #d3d3cd;
+  --edge: #a3a3ab;
+  --matte: #e9e9e5;
+  --media-ring: rgba(20, 20, 30, 0.16);
+  --media-shadow: rgba(30, 30, 45, 0.22);
+  --thumb-bg: rgba(20, 20, 30, 0.05);
+  --input-bg: rgba(255, 255, 255, 0.75);
+  --input-border: rgba(20, 20, 30, 0.16);
+  --divider: rgba(20, 20, 30, 0.13);
+  --notice-bg: rgba(255, 236, 234, 0.92);
+  --notice-text: #b42318;
+  --error-text: #c81e1e;
+  --minimap-node-image: #a8a8b1;
+  --minimap-node-gen: rgba(29, 29, 32, 0.55);
+}
+
+html,
+body {
+  height: 100%;
+  overscroll-behavior: none;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* Phone tap targets: at least 32px tall. */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
+
+.canvas-grid {
+  background-color: var(--bg);
+  background-image: radial-gradient(circle, var(--canvas-dot) 1.1px, transparent 1.1px);
+}
+
+/* Frosted-glass chrome, modeled on react.dev's header/panels: a low-alpha
+   translucent fill + strong backdrop blur/saturate does the frosting,
+   and the LIGHT on the glass comes from layered effects — the
+   --glass-sheen gradient (a diagonal specular streak, brightest at the
+   top-left where light would hit), a sharp 1px top rim light, a bottom
+   inner shade so the pane has thickness, and a soft outer halo. Apply
+   to floating toolbars, panels and menus; pair with the element's own
+   rounded-* radius. Every value is a token, so the light theme gets the
+   same lit-glass treatment with a white sheen and a soft dark edge. */
+.glass {
+  background-color: var(--glass);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(24px) saturate(2);
+  backdrop-filter: blur(24px) saturate(2);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    inset 0 1px 0 0 var(--glass-highlight),
+    inset 0 -1px 0 0 var(--glass-shade),
+    0 12px 32px var(--panel-shadow),
+    0 0 28px var(--glass-glow);
+}
+
+/* Jelly press （果冻按压）: every icon button squashes fast on press and
+   springs back with an overshoot on release — the cubic-bezier's >1
+   control point makes the scale bounce past 1.0 and settle, which is
+   what reads as jelly. The press uses a short duration so the squash
+   feels instant; the release inherits the long springy transition.
+   Scoped to buttons / role=button so it covers every icon in the
+   toolbars, panels and node chrome without touching layout. */
+button,
+[role="button"] {
+  transition: transform 0.45s cubic-bezier(0.34, 1.8, 0.5, 1);
+}
+button:active,
+[role="button"]:active {
+  transform: scale(0.78, 0.72);
+  transition: transform 0.08s ease-out;
+}
+
+/* Glass light sweep （玻璃光效）: on hover, a diagonal highlight band
+   sweeps across every icon button, paired with a soft outer halo and
+   a brightened top rim — the same light language as the .glass panes,
+   at icon scale. The band is an oversized background gradient parked
+   off the right edge; hovering slides it across to the left. Buttons
+   that carry their own background-image (the .glass chrome) keep
+   theirs — this layer only lands on plain-fill icon buttons, and the
+   halo + rim apply to all of them. The extra transition properties
+   merge with the jelly transform transition above. */
+button,
+[role="button"] {
+  background-image: linear-gradient(
+    115deg,
+    transparent 38%,
+    var(--icon-sheen) 50%,
+    transparent 62%
+  );
+  background-size: 280% 100%;
+  background-position: 130% 0;
+  background-repeat: no-repeat;
+  transition:
+    transform 0.45s cubic-bezier(0.34, 1.8, 0.5, 1),
+    background-position 0.55s ease,
+    box-shadow 0.35s ease;
+}
+button:hover,
+[role="button"]:hover {
+  background-position: -130% 0;
+  box-shadow:
+    inset 0 1px 0 0 var(--glass-highlight),
+    0 0 16px var(--glass-glow),
+    0 0 6px var(--glass-glow);
+}
+
+/* The jelly press and hover sheen are ON by default for every viewer:
+   the user asked for these effects explicitly and reported not seeing
+   them when a device-level reduced-motion setting silently disabled
+   them, so no media query gates them — they always play. */
+
+/* Node-card variant: blur whatever canvas content sits behind the card.
+   Slightly more opaque than .glass so card text stays readable over
+   busy artwork, with the same sheen, rim light and shade. */
+.glass-card {
+  background-color: var(--glass-strong);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(18px) saturate(1.8);
+  backdrop-filter: blur(18px) saturate(1.8);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    inset 0 1px 0 0 var(--glass-highlight),
+    inset 0 -1px 0 0 var(--glass-shade),
+    0 10px 30px var(--panel-shadow),
+    0 0 20px var(--glass-glow);
+}
+
+/* Panel pop （macOS 式弹出窗口）: how macOS popovers and menus open —
+   the window scales up out of its anchor point while fading in,
+   overshoots by a hair, and settles. usePopReveal (App.tsx) sets
+   the panel's transform-origin to the clicked icon's position, so
+   the window grows out of the icon itself. The animation touches
+   only transform and opacity, so it runs entirely on the compositor
+   — no layout, no per-frame JS, no filter re-rasterizing — which is
+   what keeps it smooth instead of hitching. Fill mode is backwards
+   only: the first keyframe applies from the moment the class lands,
+   and once the run ends the panel keeps no transform at all (a
+   lingering transform would become a containing block for any
+   fixed-position descendants). Like the jelly press above, it is ON
+   by default for every viewer: no reduced-motion gate hides it. */
+@keyframes pop-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.86) translateY(-3px);
+  }
+  55% {
+    opacity: 1;
+  }
+  78% {
+    opacity: 1;
+    transform: scale(1.012) translateY(0.4px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+.pop-in {
+  animation: pop-in 0.38s cubic-bezier(0.32, 0.72, 0.24, 1) backwards;
+  will-change: transform, opacity;
+}
