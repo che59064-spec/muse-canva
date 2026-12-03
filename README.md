@@ -13,7 +13,7 @@
 - **仓库** — 全部生成成品按时间收拢，随时放回画布，不用重新生成
 - **黑 / 白双主题** — 毛玻璃界面 + macOS 式弹出动画，深色浅色一键切换
 
-![节点连线工作流](docs/images/github-workflow.webp)
+![生成面板与参考图连线](docs/images/github-workflow.webp)
 
 ## 工作流
 
@@ -21,7 +21,7 @@
 2. 从图片两侧圆点拖一条线，连到生成节点
 3. 在生成面板写提示词、选比例，点生成 — 成品自动进仓库
 
-![素材库与仓库](docs/images/github-library.webp)
+![视频生成](docs/images/github-library.webp)
 
 ## 技术栈
 

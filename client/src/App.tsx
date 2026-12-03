@@ -183,7 +183,7 @@ function buildReadme(owner: string, repo: string): string {
     "- **仓库** — 全部生成成品按时间收拢，随时放回画布，不用重新生成",
     "- **黑 / 白双主题** — 毛玻璃界面 + macOS 式弹出动画，深色浅色一键切换",
     "",
-    "![节点连线工作流](docs/images/github-workflow.webp)",
+    "![生成面板与参考图连线](docs/images/github-workflow.webp)",
     "",
     "## 工作流",
     "",
@@ -191,7 +191,7 @@ function buildReadme(owner: string, repo: string): string {
     "2. 从图片两侧圆点拖一条线，连到生成节点",
     "3. 在生成面板写提示词、选比例，点生成 — 成品自动进仓库",
     "",
-    "![素材库与仓库](docs/images/github-library.webp)",
+    "![视频生成](docs/images/github-library.webp)",
     "",
     "## 技术栈",
     "",
@@ -3114,9 +3114,9 @@ function GithubPanel({
   };
 
   const shots: { src: string; file: string; label: string; alt: string }[] = [
-    { src: githubHero, file: "github-hero.webp", label: "封面主图", alt: "无限画布封面：图片与视频卡片由橙色连线连成网络，漂浮在黑色无限网格上" },
-    { src: githubWorkflow, file: "github-workflow.webp", label: "节点工作流", alt: "节点工作流配图：参考图经生成节点连线产出图片与视频" },
-    { src: githubLibrary, file: "github-library.webp", label: "素材库与仓库", alt: "素材库与仓库配图：左侧人物素材网格，右侧生成成品网格" },
+    { src: githubHero, file: "github-hero.webp", label: "封面主图", alt: "无限画布封面：图片与视频节点由连线组成创作流水线，铺在黑色无限网格上" },
+    { src: githubWorkflow, file: "github-workflow.webp", label: "生成面板", alt: "生成面板配图：参考图经连线接入生成节点，右侧选比例与参考图后点生成图片" },
+    { src: githubLibrary, file: "github-library.webp", label: "视频生成", alt: "视频生成配图：16:9 与 9:16 等比例、5 秒与 10 秒时长可选，参考图连线接入" },
   ];
 
   const files: { name: string; desc: string; action: () => void; key: string }[] = [
