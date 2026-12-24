@@ -1,0 +1,1 @@
+ALTER TABLE providers ADD COLUMN text_model TEXT NOT NULL DEFAULT '';
