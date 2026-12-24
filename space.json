@@ -1,8 +1,8 @@
 {
-  "runtime": "typescript",
-  "platformVersion": 31,
   "entry": "client/dist/index.html",
+  "managedCronJobs": [],
   "name": "无限画布",
-  "slug": "wu-xian-hua-bu",
-  "managedCronJobs": []
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "wu-xian-hua-bu"
 }
