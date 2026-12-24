@@ -24,8 +24,11 @@
   --text: #f2f0ea;
   --dim: #8e8e96;
   --border: #2c2c31;
-  --accent: #ffb020;
-  --accent-ink: #1a1405;
+  /* Blue identity (GradientASCII palette): sky accent on dark,
+     deep #1e3fd8 on light; ink is a deep navy readable on sky. */
+  --accent: #38bdf8;
+  --on-accent: #032a42;
+  --accent-ink: #032a42;
   --danger: #ff5c5c;
   --radius: 12px;
   /* react.dev-style frosted glass (dark): a LOW-alpha translucent base so
@@ -35,7 +38,7 @@
      top rim light (--glass-highlight), a bottom inner shade for depth
      (--glass-shade) and a soft outer halo (--glass-glow). */
   --glass: rgba(23, 24, 30, 0.4);
-  --glass-strong: rgba(23, 24, 30, 0.58);
+  --glass-strong: rgba(23, 24, 30, 0.82);
   --glass-border: rgba(255, 255, 255, 0.22);
   --glass-fill: rgba(255, 255, 255, 0.07);
   --glass-fill-hover: rgba(255, 255, 255, 0.12);
@@ -59,6 +62,11 @@
      has to re-point the tokens — no component branches on the theme. */
   --canvas-dot: #2e2e35;
   --edge: #5b5b66;
+  /* Edge current-flow color: the small blue particles and dashed
+     underlay that stream along every connection (App.tsx). Blue in
+     both themes — brighter on the dark canvas, deeper on white so it
+     stays visible. */
+  --edge-flow: #38bdf8;
   --matte: #000000;
   --media-ring: rgba(255, 255, 255, 0.2);
   --media-shadow: rgba(0, 0, 0, 0.45);
@@ -94,11 +102,12 @@
   --text: #1d1d20;
   --dim: #6d6d75;
   --border: #d9d9d4;
-  --accent: #e08c00;
-  --accent-ink: #1a1405;
+  --accent: #1e3fd8;
+  --on-accent: #f6f8ff;
+  --accent-ink: #f6f8ff;
   --danger: #d92d20;
   --glass: rgba(255, 255, 255, 0.45);
-  --glass-strong: rgba(255, 255, 255, 0.66);
+  --glass-strong: rgba(255, 255, 255, 0.88);
   --glass-border: rgba(20, 20, 30, 0.16);
   --glass-fill: rgba(20, 20, 30, 0.055);
   --glass-fill-hover: rgba(20, 20, 30, 0.1);
@@ -115,6 +124,7 @@
   --panel-shadow: rgba(30, 30, 45, 0.16);
   --canvas-dot: #d3d3cd;
   --edge: #a3a3ab;
+  --edge-flow: #1e3fd8;
   --matte: #e9e9e5;
   --media-ring: rgba(20, 20, 30, 0.16);
   --media-shadow: rgba(30, 30, 45, 0.22);
@@ -164,8 +174,11 @@ body {
 .glass {
   background-color: var(--glass);
   background-image: var(--glass-sheen);
-  -webkit-backdrop-filter: blur(24px) saturate(2);
-  backdrop-filter: blur(24px) saturate(2);
+  /* 16px/1.5 reads the same frost as 24px/2 over a dot grid and
+     costs roughly half the blur kernel area on every repaint of
+     the canvas underneath (pan/zoom re-blurs every chrome pane). */
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  backdrop-filter: blur(16px) saturate(1.5);
   border: 1px solid var(--glass-border);
   box-shadow:
     inset 0 1px 0 0 var(--glass-highlight),
@@ -230,14 +243,16 @@ button:hover,
    them when a device-level reduced-motion setting silently disabled
    them, so no media query gates them — they always play. */
 
-/* Node-card variant: blur whatever canvas content sits behind the card.
-   Slightly more opaque than .glass so card text stays readable over
-   busy artwork, with the same sheen, rim light and shade. */
+/* Node-card variant. Deliberately NO backdrop-filter: every node
+   card carrying blur(18px) meant a pan/zoom re-blurred the moving
+   backdrop once per node per frame — the single biggest canvas
+   jank source with a board full of nodes. Cards sit on a dot grid,
+   so a slightly stronger translucent fill + the same sheen, rim
+   light and shade reads identical without the per-node blur pass.
+   Chrome panes (.glass) keep real frost; there are only a few. */
 .glass-card {
   background-color: var(--glass-strong);
   background-image: var(--glass-sheen);
-  -webkit-backdrop-filter: blur(18px) saturate(1.8);
-  backdrop-filter: blur(18px) saturate(1.8);
   border: 1px solid var(--glass-border);
   box-shadow:
     inset 0 1px 0 0 var(--glass-highlight),
@@ -276,7 +291,251 @@ button:hover,
     transform: scale(1) translateY(0);
   }
 }
+/* Sheet backdrop + toast entrances: CSS (wall-clock) animations,
+   so a modal is fully visible even when JS frames are starved —
+   a JS-spring opacity would sit near 0 until enough frames land. */
+/* Entrance rise (Rise/Item in motion-ui.tsx): CSS wall-clock
+   animation with per-item delay, same frame-starvation reasoning
+   as the sheet fade below. --rise-x/--rise-y set the start offset. */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translate(var(--rise-x, 0px), var(--rise-y, 14px))
+      scale(0.995);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+}
+.rise-in {
+  animation: rise-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.fade-in {
+  animation: fade-in 0.25s ease-out backwards;
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.toast-in {
+  animation: toast-in 0.32s cubic-bezier(0.32, 0.72, 0.24, 1) backwards;
+}
 .pop-in {
   animation: pop-in 0.38s cubic-bezier(0.32, 0.72, 0.24, 1) backwards;
   will-change: transform, opacity;
+}
+
+/* Edge current flow （连线电流）: the dashed blue underlay on every
+   connection. Animating stroke-dashoffset by exactly one dash period
+   (1.5 + 10.5 = 12, matching the strokeDasharray in App.tsx) makes the
+   dashes stream continuously from the source node toward the target;
+   a negative offset moves the pattern forward along the path
+   direction. The pace is deliberately slow (2.6s per period) to match
+   the small blue particles drifting along the wire. It is a plain CSS
+   animation on a presentation attribute, so it keeps flowing while
+   the canvas pans, zooms or drags — the particles riding the path
+   (animateMotion in App.tsx) sit on top of it. Like the jelly press
+   above, it is always on. */
+@keyframes edge-current-flow {
+  to {
+    stroke-dashoffset: -12;
+  }
+}
+.edge-current {
+  animation: edge-current-flow 2.6s linear infinite;
+}
+
+/* ---- Motion layer (React `motion` kit in motion-ui.tsx) -----------------
+   The springs, staggered entrances, sheet/dialog transitions and sliding
+   tab pills live in motion-ui.tsx; this block holds the CSS side of the
+   same language so motion-driven and plain elements feel like one system:
+   a shared focus ring, slim panel scrollbars, hover lift for static
+   cards, and the compositor-only keyframes canvas nodes / the home
+   aurora / generating placeholders use. Like the jelly press above,
+   everything here is always on — no reduced-motion gate. */
+
+/* Buttons whose transform is driven per-frame by motion (whileHover /
+   whileTap) must not also run the global CSS transform transition —
+   the two would fight and the button would rubber-band behind the
+   pointer. The glass sheen sweep and hover halo stay. */
+.motion-btn {
+  transition:
+    background-position 0.55s ease,
+    box-shadow 0.35s ease,
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+.motion-btn:active {
+  transform: none;
+}
+
+/* One focus ring everywhere: keyboard focus reads the same on canvas
+   chrome, panels and the home screen, in the accent color. */
+button:focus-visible,
+[role="button"]:focus-visible,
+a:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 75%, transparent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+/* Text fields ease their border/background into the focus state
+   instead of snapping; the ring utilities they already carry do the
+   rest. */
+input,
+select,
+textarea {
+  transition:
+    border-color 0.2s ease,
+    background-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+/* Slim, quiet scrollbars inside glass panels and sheets. */
+.scroll-slim {
+  scrollbar-width: thin;
+  scrollbar-color: var(--glass-border) transparent;
+}
+.scroll-slim::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.scroll-slim::-webkit-scrollbar-thumb {
+  background: var(--glass-border);
+  border-radius: 999px;
+}
+.scroll-slim::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Hover lift for static cards (feature map, skill cards): a 2px rise
+   and a soft shadow, springy on the way back down. Motion-driven
+   cards use whileHover instead and don't take this class. */
+.card-lift {
+  transition:
+    transform 0.4s cubic-bezier(0.34, 1.4, 0.5, 1),
+    box-shadow 0.35s ease,
+    background-color 0.25s ease;
+}
+.card-lift:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 28px var(--panel-shadow);
+}
+
+/* Node entrance: a node body settles in (fade + a hair of scale) when
+   it mounts — new node, board switch, or returning from the stage.
+   Runs on the body wrapper inside NodeView, never on the positioned
+   root, so drag/zoom transforms are untouched. */
+@keyframes node-in {
+  from {
+    opacity: 0;
+    transform: scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.node-in {
+  animation: node-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* Selection ring pop: the accent frame breathes in around the node
+   instead of snapping on. */
+@keyframes node-ring-in {
+  from {
+    opacity: 0;
+    transform: scale(1.035);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.node-ring-in {
+  animation: node-ring-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+
+/* Generating shimmer: a soft light band sweeps the placeholder while
+   a generation runs — same glass-sheen language, at node scale. */
+@keyframes gen-shimmer {
+  from {
+    background-position: 130% 0;
+  }
+  to {
+    background-position: -130% 0;
+  }
+}
+.gen-shimmer {
+  background-image: linear-gradient(
+    115deg,
+    transparent 38%,
+    var(--icon-sheen) 50%,
+    transparent 62%
+  );
+  background-size: 280% 100%;
+  background-repeat: no-repeat;
+  animation: gen-shimmer 2.2s ease-in-out infinite;
+}
+
+/* While a canvas gesture is live (pan / pinch / node drag / wheel
+   zoom burst), App.tsx puts .canvas-gesturing on the root: chrome
+   frost and the always-on decorative animations pause so the
+   gesture frames only pay for moving the world layer. Everything
+   restores the moment the gesture ends. */
+.canvas-gesturing .glass,
+.canvas-gesturing .backdrop-blur-md,
+.canvas-gesturing .backdrop-blur-xl,
+.canvas-gesturing .backdrop-blur-sm {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.canvas-gesturing .edge-current,
+.canvas-gesturing .gen-shimmer {
+  animation-play-state: paused;
+}
+.canvas-gesturing button,
+.canvas-gesturing [role="button"] {
+  transition: none;
+}
+
+/* Lite glass for the 短剧 production dialog: a near-solid panel with
+   NO backdrop-filter. The full-screen frosted blur over a dialog
+   full of media was a GPU-memory load on phone WebViews and a
+   crash contributor mid-production; the sheen/rim/shade language
+   stays, only the live blur goes. */
+.glass-lite {
+  background-color: var(--glass-strong);
+  background-image: var(--glass-sheen);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    inset 0 1px 0 0 var(--glass-highlight),
+    inset 0 -1px 0 0 var(--glass-shade),
+    0 12px 32px var(--panel-shadow);
+}
+
+/* While the drama studio covers the canvas, kill every remaining
+   backdrop blur underneath it (canvas chrome panes) — compositing
+   blurred layers nobody can see still costs GPU memory. */
+.drama-open .glass {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }

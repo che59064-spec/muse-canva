@@ -6,9 +6,63 @@ export type NodeType = CanvasNode["type"];
 export type CanvasEdge = ApiResponse<typeof api, "getBoard">["edges"][number];
 export type GenJob = ApiResponse<typeof api, "getBoard">["jobs"][number];
 
-export const ASPECTS = ["16:9", "9:16", "1:1", "4:3", "3:4"] as const;
+export const ASPECTS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const;
 export type Aspect = (typeof ASPECTS)[number];
-export const VIDEO_DURATIONS = [5, 10] as const;
+/** Muse Video 2 built-in durations: one segment runs up to 30s with
+ * multi-shot cuts and synced audio inside it. External platforms keep
+ * the old 5/10s offer — their per-platform caps vary and several
+ * silently remap unknown durations, so long segments are built-in
+ * only (the server enforces the same split). */
+export const VIDEO_DURATIONS = [5, 10, 15, 20, 30] as const;
+export const EXTERNAL_VIDEO_DURATIONS = [5, 10] as const;
+/** Reference caps for one built-in generation (Video 2 / Image 2):
+ * 20 images, 5 videos, 5 audio clips. External platforms cap images
+ * at 6 in this canvas and take no video/audio references. */
+export const MAX_REF_IMAGES = 20;
+export const MAX_REF_VIDEOS = 5;
+export const MAX_REF_AUDIOS = 5;
+export const MAX_EXTERNAL_REF_IMAGES = 6;
+
+/**
+ * Resolution tiers for generation nodes. "standard" is the
+ * generator's native output; for images "high" / "ultra" are the
+ * 高清 2K （长边 2560) / 超清 4K （长边 3840) target sizes the server
+ * enforces on delivery; for videos "high" is the 1080p-class target
+ * table and "ultra" is never offered (the panel maps it to "high").
+ * Nodes saved before tiers existed carry no resolution field — they
+ * read as "standard" everywhere, so their behavior never changes.
+ */
+export type ResolutionTier = "standard" | "high" | "ultra";
+export const RESOLUTION_TIERS: ResolutionTier[] = [
+  "standard",
+  "high",
+  "ultra",
+];
+
+export function resolutionLabel(
+  tier: ResolutionTier,
+  kind: "image" | "video",
+): string {
+  // Video 2 native output is 720p/24fps; "high" is an upscale of that
+  // native frame, labeled as such — never sold as native 1080p.
+  if (kind === "video")
+    return tier === "standard" ? "标准 720p" : "放大 1080p";
+  return tier === "high"
+    ? "高清 2K"
+    : tier === "ultra"
+      ? "超清 4K"
+      : "标准";
+}
+
+/** The tier a node effectively runs at (missing field = standard). */
+export function nodeResolution(
+  n: { resolution?: ResolutionTier | null },
+  kind: "image" | "video",
+): ResolutionTier {
+  const t = n.resolution ?? "standard";
+  // "ultra" is not a video tier; it degrades to the 1080p table.
+  return kind === "video" && t === "ultra" ? "high" : t;
+}
 
 /** Width/height ratio for an aspect label like "16:9". */
 export function aspectRatio(aspect: string): number {

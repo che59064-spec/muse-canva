@@ -3,7 +3,12 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { installCrashLog } from "./crash-log";
 import "./theme.css";
+
+// Crash forensics first: even a crash during first render must
+// leave a heartbeat record the next launch can report.
+installCrashLog();
 
 const rootEl = document.querySelector<HTMLElement>("[data-generated-space-root]");
 if (!rootEl) {

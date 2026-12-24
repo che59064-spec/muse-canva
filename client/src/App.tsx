@@ -2,6 +2,7 @@ import {
 useCallback,
 useEffect,
 useLayoutEffect,
+useMemo,
 useReducer,
 useRef,
 useState,
@@ -11,17 +12,20 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { fileToBase64 } from "@hatch/space-sdk/client";
 import {
 AlertCircle,
+AudioLines,
+Bot,
+Boxes,
 BringToFront,
 Check,
 ChevronDown,
 Clapperboard,
 Copy,
 Download,
-FileText,
-FolderGit2,
+Globe,
 GripHorizontal,
 Hand,
 ImagePlus,
+KeyRound,
 LibraryBig,
 Link2,
 Loader2,
@@ -30,28 +34,31 @@ Maximize,
 Minus,
 Moon,
 MousePointer2,
-Package,
 Pencil,
 Plus,
 Redo2,
 SendToBack,
-ShieldCheck,
+Scissors,
 Sparkles,
 Sun,
+Type,
+Wand2,
 Trash2,
 Undo2,
 Warehouse,
 X,
 } from "lucide-react";
 import { api, type ApiResponse } from "./api";
-
-type LibraryAsset = ApiResponse<typeof api, "listAssets">["assets"][number];
-type WarehouseItem =
-  ApiResponse<typeof api, "listWarehouse">["items"][number];
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import {
 ASPECTS,
+EXTERNAL_VIDEO_DURATIONS,
+MAX_EXTERNAL_REF_IMAGES,
+MAX_REF_AUDIOS,
+MAX_REF_IMAGES,
+MAX_REF_VIDEOS,
+RESOLUTION_TIERS,
 VIDEO_DURATIONS,
 aspectRatio,
 clamp,
@@ -62,8 +69,10 @@ nodeAabb,
 nodeCenter,
 nodeInPort,
 nodeOutPort,
+nodeResolution,
 ratioMismatch,
 refitBoxToRatio,
+resolutionLabel,
 sizeForAspect,
 typicalLongEdge,
 uid,
@@ -71,13 +80,95 @@ type Aspect,
 type CanvasEdge,
 type CanvasNode,
 type GenJob,
+type ResolutionTier,
 type Viewport,
 } from "./canvas";
-import { NodeView } from "./NodeView";
+import { CanvasImage, CanvasVideoThumb, NodeView } from "./NodeView";
+import {
+ProviderLogo,
+logoForProvider,
+logoForProviderName,
+} from "./providerLogos";
 import { Minimap } from "./Minimap";
-import githubHero from "./assets/github-hero.webp";
-import githubWorkflow from "./assets/github-workflow.webp";
-import githubLibrary from "./assets/github-library.webp";
+import {
+Stage3D,
+StageErrorBoundary,
+clearStageRecovery,
+dismissStageRecovery,
+emptyStageScene,
+describeStageTimeline,
+stageKeyframeTimes,
+isStageRecoveryDismissed,
+parseStageScene,
+readStageRecovery,
+type StageExportKind,
+type StageRecovery,
+type StageScene,
+} from "./Stage3D";
+import { ProvidersPanel, type ProviderEntry } from "./ProvidersPanel";
+import { BrowserPanel } from "./BrowserPanel";
+import { Home, type HomeSubmit } from "./Home";
+import { DramaStudio } from "./DramaStudio";
+import { ErrorBoundary } from "./ErrorBoundary";
+import {
+clearCrashHistory,
+getPreviousCrash,
+setCrashContext,
+startServerSession,
+type CrashRecord,
+} from "./crash-log";
+import { loadLocalWorkspace, workspaceSummary, workspaceTitle } from "./drama-store";
+import { mediaStagedExt, streamUploadToHost } from "./stream-upload";
+import { uploadVideoAsMp4 } from "./mp4";
+import {
+  DownloadCenterButton,
+  DownloadOverlay,
+  startDownload,
+} from "./download-manager";
+import {
+AgentPanel,
+SkillPanel,
+concatVideos,
+extractAudio,
+extractFrame,
+extractFrames,
+trimVideo,
+type AgentPlan,
+type Skill,
+} from "./CanvasTools";
+import {
+Item,
+PillTab,
+Rise,
+Stagger,
+} from "./motion-ui";
+
+type LibraryAsset = ApiResponse<typeof api, "listAssets">["assets"][number];
+type WarehouseItem =
+  ApiResponse<typeof api, "listWarehouse">["items"][number];
+type StageProject =
+  ApiResponse<typeof api, "listStageProjects">["projects"][number];
+
+/**
+ * One open 3D 预演台 session. The stage is its own workspace, not a
+ * canvas node: a prompt opens this directly, the finished animation
+ * is saved to the 素材库 (projectId) by default, and only an
+ * explicit import puts anything on a canvas. nodeId is set only
+ * when the session was opened from a stage node already on a
+ * canvas (imported earlier), so edits also write back to that node.
+ * returnTo is where closing lands — home stays home, never canvas.
+ */
+interface StageSession {
+  key: string;
+  projectId: number | null;
+  nodeId: string | null;
+  scene: StageScene;
+  description?: string;
+  providerId?: number | null;
+  /** Crash/reload recovery payload, when reopened from a saved build. */
+  resume?: StageRecovery | null;
+  returnTo: "home" | "canvas";
+}
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -148,128 +239,8 @@ function readStoredTheme(): CanvasTheme {
   }
 }
 
-// Max reference images wired into one generation. Kept in sync with the
-// requestGeneration request schema and the stageGenRefImages contract.
-const MAX_REF_IMAGES = 6;
-
-// ---- GitHub open-source package （开源发布） --------------------------------
-// Everything the public repo needs, generated from the real feature
-// set of this canvas — no invented claims. The README references the
-// three illustrations under docs/images/ (the same files this panel
-// previews and offers for download), the license is MIT, and the
-// checklist is explicit about what must NOT be published: the user's
-// boards (app.db), generated media (gen-inbox/), blob storage and any
-// token/secret. Publishing itself still happens on github.com with
-// the owner's account — this panel prepares the complete package.
-const DEFAULT_REPO_OWNER = "che59064-spec";
-const DEFAULT_REPO_NAME = "muse-canva";
-
-function buildReadme(owner: string, repo: string): string {
-  const o = owner.trim() || DEFAULT_REPO_OWNER;
-  const r = repo.trim() || DEFAULT_REPO_NAME;
-  return [
-    "# muse-canva",
-    "",
-    "无限画布 · Infinite Canvas — 把图片、视频和 AI 生成节点铺在一张无限画布上：拖拽、连线、把参考图喂给生成节点，一条创作流水线就在画布上跑完。",
-    "",
-    "![无限画布封面](docs/images/github-hero.webp)",
-    "",
-    "## 功能",
-    "",
-    "- **无限画布** — 平移 / 缩放 / 小地图 / 框选 / 多选，节点自由拖放，窗口尺寸跟随素材真实比例",
-    "- **多画布** — 新建、命名、切换、删除多张画布，每张独立保存",
-    "- **AI 生图 / 生视频** — 生成节点写提示词即可出图出片；参考图连线接入，图生图、多图参考、比例与时长可选",
-    "- **素材库** — 角色 / 动作 / 衣服 / 人物分组保存，一点放到任意画布复用",
-    "- **仓库** — 全部生成成品按时间收拢，随时放回画布，不用重新生成",
-    "- **黑 / 白双主题** — 毛玻璃界面 + macOS 式弹出动画，深色浅色一键切换",
-    "",
-    "![生成面板与参考图连线](docs/images/github-workflow.webp)",
-    "",
-    "## 工作流",
-    "",
-    "1. 上传一张参考图，或从素材库点一张图放到画布",
-    "2. 从图片两侧圆点拖一条线，连到生成节点",
-    "3. 在生成面板写提示词、选比例，点生成 — 成品自动进仓库",
-    "",
-    "![视频生成](docs/images/github-library.webp)",
-    "",
-    "## 技术栈",
-    "",
-    "- React + TypeScript + Tailwind CSS v4（前端）",
-    "- 服务端 Actions + SQLite / Drizzle（画布文档、素材库、生成任务）",
-    "- 图片 / 视频生成经 Muse 工具链桥接（生成任务状态机 + 看门狗）",
-    "",
-    "## 本地运行",
-    "",
-    "```bash",
-    "bun install",
-    "bun run dev",
-    "```",
-    "",
-    "> 本仓库只包含代码与文档配图，不包含任何个人画布数据、生成图片 / 视频与素材库图片。",
-    "",
-    "## 仓库",
-    "",
-    "`https://github.com/" + o + "/" + r + "`",
-    "",
-    "## License",
-    "",
-    "MIT — 见 [LICENSE](LICENSE)。素材库导入的第三方参考图各自遵循其来源许可，不在本仓库 MIT 授权范围内，仓库中亦不包含这些图片。",
-    "",
-  ].join("\n");
-}
-
-const MIT_LICENSE = [
-  "MIT License",
-  "",
-  "Copyright (c) 2026 jerry (che59064-spec)",
-  "",
-  "Permission is hereby granted, free of charge, to any person obtaining a copy",
-  'of this software and associated documentation files (the "Software"), to deal',
-  "in the Software without restriction, including without limitation the rights",
-  "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell",
-  "copies of the Software, and to permit persons to whom the Software is",
-  "furnished to do so, subject to the following conditions:",
-  "",
-  "The above copyright notice and this permission notice shall be included in all",
-  "copies or substantial portions of the Software.",
-  "",
-  'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR',
-  "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,",
-  "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE",
-  "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER",
-  "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,",
-  "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE",
-  "SOFTWARE.",
-  "",
-].join("\n");
-
-const GITIGNORE_TEXT = [
-  "node_modules/",
-  "dist/",
-  ".space-build/",
-  "",
-  "# 用户数据 — 绝不开源",
-  "app.db",
-  "app.db-*",
-  "gen-inbox/",
-  "*-seeds/",
-  "*.local",
-  ".env",
-  ".env.*",
-  "",
-].join("\n");
-
-function downloadTextFile(filename: string, text: string) {
-  const url = URL.createObjectURL(
-    new Blob([text], { type: "text/plain;charset=utf-8" }),
-  );
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
+// Reference caps (Video 2 / Image 2) live in canvas.ts:
+// 20 images / 5 videos / 5 audio clips built-in, 6 images external.
 
 // Panel pop （macOS 式弹出窗口）: panels open the way macOS popovers
 // and menus do — the window itself scales up out of the clicked
@@ -283,7 +254,7 @@ function downloadTextFile(filename: string, text: string) {
 // (see .pop-in in theme.css). `target` scopes one pop to the one
 // panel it belongs to, so a panel that merely stays open while
 // another opens never re-animates.
-type PopTarget = "library" | "warehouse" | "boards" | "gen" | "github";
+type PopTarget = "library" | "warehouse" | "boards" | "gen";
 interface PopOrigin {
   x: number;
   y: number;
@@ -337,33 +308,129 @@ function usePopReveal(origin: PopOrigin | null) {
  * Normalizing every reference to JPEG/PNG keeps descriptions and files
  * in one numbering. Returns null only when the bytes genuinely cannot
  * be read or decoded.
+ *
+ * Size discipline matters as much as format — but the balance has
+ * shifted twice. Originally references were crushed small because the
+ * server staged them onto disk through a channel that reset
+ * mid-request on every multi-MB payload (a 2.6MB generated PNG passed
+ * through untouched failed three video jobs in a row). Staging is
+ * chunked now (600K-char pieces, per-chunk retries), so that channel
+ * carries large files fine, and the user explicitly wants
+ * high-resolution images usable as references — a generated 2K/4K
+ * result chained into a video job must arrive with its pixels
+ * intact, not pre-shrunk to a 1600px JPEG. So originals up to
+ * ~3.5MB pass through untouched (their base64 stays under the
+ * request schema's 6M-char cap), and larger files re-encode as JPEG
+ * starting at a 2560px long edge, stepping down only until the
+ * base64 fits a ~4.6M-char budget. The remaining hops (the action
+ * request itself, the vision describer) have all carried multi-MB
+ * payloads reliably; only the old staging channel ever reset, and
+ * it is chunked now.
  */
 async function encodeRefImage(
   blob: Blob,
 ): Promise<{ dataBase64: string; mimeType: string } | null> {
   const passthrough = ["image/jpeg", "image/png"];
-  if (passthrough.includes(blob.type) && blob.size <= 4_500_000) {
+  if (passthrough.includes(blob.type) && blob.size <= 3_500_000) {
     return fileToBase64(new File([blob], "reference", { type: blob.type }));
   }
   try {
     const bitmap = await createImageBitmap(blob);
-    const MAX_EDGE = 1600;
+    // (max edge, JPEG quality) attempts, largest first; the first one
+    // whose base64 fits the budget wins. The last attempt is returned
+    // even if it is still over budget — the server's chunked staging
+    // remains as the second line of defense.
+    const attempts: { edge: number; quality: number }[] = [
+      { edge: 2560, quality: 0.88 },
+      { edge: 2048, quality: 0.82 },
+      { edge: 1600, quality: 0.75 },
+    ];
+    const BASE64_BUDGET = 4_600_000;
+    let best: string | null = null;
+    for (const { edge, quality } of attempts) {
+      const scale = Math.min(
+        1,
+        edge / Math.max(bitmap.width, bitmap.height),
+      );
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const g = canvas.getContext("2d");
+      if (!g) return null;
+      g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL("image/jpeg", quality);
+      const dataBase64 = dataUrl.split(",")[1];
+      if (!dataBase64) return null;
+      best = dataBase64;
+      if (dataBase64.length <= BASE64_BUDGET) break;
+    }
+    if (!best) return null;
+    return { dataBase64: best, mimeType: "image/jpeg" };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extract one frame from a wired-in video node as a reference image.
+ * Video nodes used to be skipped entirely by reference collection —
+ * a wired previs video therefore never reached the generator, which
+ * read exactly like "生成不按预演来". The frame at ~0.1s anchors the
+ * opening composition; motion itself is carried by the prompt's
+ * timeline instructions.
+ */
+async function encodeVideoFrame(
+  blob: Blob,
+): Promise<{ dataBase64: string; mimeType: string } | null> {
+  const url = URL.createObjectURL(blob);
+  try {
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.src = url;
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(
+        () => reject(new Error("视频参考读取超时")),
+        8000,
+      );
+      video.onloadeddata = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error("视频参考读取失败"));
+      };
+    });
+    video.currentTime = Math.min(0.1, (video.duration || 1) / 2);
+    await new Promise<void>((resolve) => {
+      const timer = window.setTimeout(resolve, 3000);
+      video.onseeked = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+    });
     const scale = Math.min(
       1,
-      MAX_EDGE / Math.max(bitmap.width, bitmap.height),
+      1600 / Math.max(video.videoWidth || 1, video.videoHeight || 1),
     );
     const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.width = Math.max(1, Math.round((video.videoWidth || 640) * scale));
+    canvas.height = Math.max(
+      1,
+      Math.round((video.videoHeight || 360) * scale),
+    );
     const g = canvas.getContext("2d");
     if (!g) return null;
-    g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
-    const dataBase64 = dataUrl.split(",")[1];
+    g.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataBase64 = canvas.toDataURL("image/jpeg", 0.88).split(",")[1];
     if (!dataBase64) return null;
     return { dataBase64, mimeType: "image/jpeg" };
   } catch {
     return null;
+  } finally {
+    URL.revokeObjectURL(url);
   }
 }
 
@@ -373,36 +440,361 @@ export function App() {
   const [requestedBoardId, setRequestedBoardId] = useState<number | null>(
     null,
   );
+  // Query calm-down （闪退根因之一）: defaults refetch every active
+  // query on window focus / reconnect, and these queries are heavy
+  // (board settles every gen job; assets/warehouse/stage-projects
+  // are hundreds of rows). A phone WebView focus-flaps constantly
+  // (keyboard, notifications, backgrounding), so each flap used to
+  // refetch + re-render the whole app. Lists below only change via
+  // targeted server invalidation or explicit refetch, so they can
+  // stay fresh for minutes; the board document is applied once per
+  // board id anyway (loadedBoardIdRef), refetching it is pure waste.
+  const calmQuery = {
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  } as const;
   const boardQuery = useQuery({
     queryKey: ["board", requestedBoardId],
     queryFn: () =>
       api.getBoard(
         requestedBoardId != null ? { boardId: requestedBoardId } : {},
       ),
+    staleTime: Infinity,
+    ...calmQuery,
   });
   const boardsQuery = useQuery({
     queryKey: ["boards"],
     queryFn: () => api.listBoards({}),
+    staleTime: 10 * 60_000,
+    ...calmQuery,
   });
-  // The reusable-character library （素材库）: global to the install, not
-  // per-board — a character saved once can be dropped onto any board.
-  const assetsQuery = useQuery({
-    queryKey: ["assets"],
-    queryFn: () => api.listAssets({}),
-  });
+  // Surface state first: the heavy list queries below gate on which
+  // surface is actually open, so boot fetches only what the home
+  // screen renders. Previously every list loaded at boot — warehouse
+  // 300 rows, assets 200+, stage projects with full scene JSON —
+  // and sat in the WebView heap for the whole session （闪退降负）.
+  const [dramaOpen, setDramaOpen] = useState(false);
+  const [dramaSeed, setDramaSeed] = useState("");
+  const [dramaView, setDramaView] = useState<"resume" | "library" | "new">(
+    "resume",
+  );
   const [libraryOpen, setLibraryOpen] = useState(false);
-  const [githubOpen, setGithubOpen] = useState(false);
   const [addingAsset, setAddingAsset] = useState(false);
-  // The warehouse （仓库）: every finished generation result (images and
-  // videos) across all boards, fetched only while its panel is open and
-  // invalidated whenever a job completes (see applyJob).
   const queryClient = useQueryClient();
   const [warehouseOpen, setWarehouseOpen] = useState(false);
+  const [homeOpen, setHomeOpen] = useState(true);
+  const [homeWallTab, setHomeWallTab] = useState<
+    "boards" | "warehouse" | "assets"
+  >("warehouse");
+  const [stageSession, setStageSessionState] =
+    useState<StageSession | null>(null);
+  const stageSessionRef = useRef<StageSession | null>(null);
+  const setStageSession = useCallback((next: StageSession | null) => {
+    stageSessionRef.current = next;
+    setStageSessionState(next);
+  }, []);
+  // The reusable-character library （素材库）: global to the install, not
+  // per-board — a character saved once can be dropped onto any board.
+  // Full list (all collections) only while the library panel or the
+  // stage character picker can actually show it.
+  const assetsQuery = useQuery({
+    queryKey: ["assets", "full"],
+    queryFn: () => api.listAssets({}),
+    enabled: !dramaOpen && (libraryOpen || !!stageSession),
+    staleTime: 10 * 60_000,
+    gcTime: 60_000,
+    ...calmQuery,
+  });
+  // Home wall 素材库 tab: just the user's own material, capped.
+  const homeAssetsQuery = useQuery({
+    queryKey: ["assets", "home"],
+    queryFn: () => api.listAssets({ collection: "mine", limit: 24 }),
+    enabled: homeOpen && !dramaOpen && homeWallTab === "assets",
+    staleTime: 10 * 60_000,
+    gcTime: 60_000,
+    ...calmQuery,
+  });
+  // 3D 预演台 projects in the 素材库 （预演动画）: cover/name list only
+  // (scene fetched on open), and only while a surface shows them.
+  const stageProjectsQuery = useQuery({
+    queryKey: ["stage-projects"],
+    queryFn: () => api.listStageProjects({}),
+    enabled:
+      !dramaOpen &&
+      (libraryOpen || (homeOpen && homeWallTab === "assets")),
+    staleTime: 10 * 60_000,
+    gcTime: 60_000,
+    ...calmQuery,
+  });
+  // The warehouse （仓库）: home wall renders 12, so boot fetches 24;
+  // the full 300-row list loads only while its panel is open. Both
+  // share the ["warehouse"] invalidation prefix (applyJob).
+  const homeWarehouseQuery = useQuery({
+    queryKey: ["warehouse", "home"],
+    queryFn: () => api.listWarehouse({ limit: 24 }),
+    enabled: homeOpen && !dramaOpen,
+    staleTime: 10 * 60_000,
+    gcTime: 60_000,
+    ...calmQuery,
+  });
   const warehouseQuery = useQuery({
-    queryKey: ["warehouse"],
+    queryKey: ["warehouse", "panel"],
     queryFn: () => api.listWarehouse({}),
     enabled: warehouseOpen,
+    staleTime: 10 * 60_000,
+    gcTime: 60_000,
+    ...calmQuery,
   });
+  // External model-API platforms （模型 API): presets + the user's saved
+  // configs (masked keys only). Always loaded — the generation panel's
+  // engine selector needs the configured list even when the panel is
+  // closed.
+  const providersQuery = useQuery({
+    queryKey: ["providers"],
+    queryFn: () => api.listProviders({}),
+    staleTime: 10 * 60_000,
+    ...calmQuery,
+  });
+  const [providersOpen, setProvidersOpen] = useState(false);
+  // Which platform card the 模型 API panel opens expanded (the Flow
+  // panel's 「填 Gemini Key」 lands straight on the Gemini card).
+  const [providersExpandId, setProvidersExpandId] = useState<string | null>(
+    null,
+  );
+  // 空间内浏览器 (Google Flow 入口): once opened it stays mounted
+  // (hidden) so the page and the user's own login session persist
+  // across closing the panel.
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const browserOpenRef = useRef(false);
+  browserOpenRef.current = browserOpen;
+  const [browserMounted, setBrowserMounted] = useState(false);
+  const openBrowser = useCallback(() => {
+    setBrowserMounted(true);
+    setBrowserOpen(true);
+  }, []);
+  // Latest saved 短剧 session for the home resume entry: reopening
+  // after a crash/close offers one tap back into the exact dialog.
+  // Server list + local mirror (whichever is newer) — the local one
+  // covers a crash before the last server save landed.
+  const dramaSessionsQuery = useQuery({
+    queryKey: ["drama-sessions"],
+    queryFn: () => api.listDramaSessions({}),
+    enabled: homeOpen && !dramaOpen,
+    staleTime: 30_000,
+    ...calmQuery,
+  });
+  // Half-finished 短剧 with no saved workspace at all (crash before
+  // the first save / local storage lost): the plan and generation
+  // jobs still live on the server, so home offers to rebuild it
+  // instead of the work looking lost.
+  const dramaRecoveryQuery = useQuery({
+    queryKey: ["drama-recovery"],
+    queryFn: () => api.recoverDramaWork({}),
+    enabled: homeOpen && !dramaOpen,
+    staleTime: 60_000,
+    ...calmQuery,
+  });
+  const dramaResume = useMemo(() => {
+    const server = dramaSessionsQuery.data?.sessions.find(
+      (x) => x.summary !== "刚开始",
+    );
+    const local = homeOpen && !dramaOpen ? loadLocalWorkspace() : null;
+    const localMeaningful = Boolean(
+      local && (local.plan || local.produce || local.planning),
+    );
+    const recovery = dramaRecoveryQuery.data?.recovery;
+    // Same comparison DramaStudio hydration makes: orphaned work
+    // is the resume target only when its last activity is newer
+    // than BOTH the saved server session and the local mirror.
+    // (Comparing against local only promised 找回《外卖员重生修仙界》
+    // while the studio restored 《超时了》 — home and reality must
+    // name the same drama.)
+    if (
+      recovery &&
+      recovery.lastActivityAt >
+        Math.max(server?.updatedAt ?? 0, local?.updatedAt ?? 0)
+    ) {
+      return {
+        title: recovery.title,
+        summary: recovery.summary,
+        recovered: true,
+      };
+    }
+    if (local && localMeaningful && (!server || local.updatedAt >= server.updatedAt)) {
+      return {
+        title: workspaceTitle(local),
+        summary: workspaceSummary(local),
+        recovered: false,
+      };
+    }
+    return server
+      ? { title: server.title, summary: server.summary, recovered: false }
+      : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dramaSessionsQuery.data, dramaRecoveryQuery.data, homeOpen, dramaOpen]);
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [skillOpen, setSkillOpen] = useState(false);
+  const [videoToolBusy, setVideoToolBusy] = useState<string | null>(null);
+  // Pavo-style home screen is the landing view; the canvas lives
+  // behind it and 「进入画布」 (or any creation submit) drops into it.
+  // (stageSession / homeWallTab state lives above the list queries
+  // so those queries can gate on the open surface.)
+  // Previous session ended without a clean close: surface the
+  // crash-log heartbeat on home until dismissed. The server session
+  // heartbeat (startServerSession below) is the reliable source;
+  // the local record is only a fallback.
+  const [previousCrash, setPreviousCrash] = useState<CrashRecord | null>(
+    () => getPreviousCrash(),
+  );
+  const homeAssets = homeAssetsQuery.data?.assets ?? [];
+  useEffect(() => {
+    if (stageSession) setCrashContext("stage", "3D 预演台");
+    else if (dramaOpen) setCrashContext("drama", "剧情短剧工作台");
+    else if (homeOpen) setCrashContext("home", "首页");
+    else setCrashContext("canvas", "无限画布");
+  }, [stageSession, dramaOpen, homeOpen]);
+
+  // Server session heartbeat: register this load, learn if the
+  // previous one died abnormally (and where), then heartbeat every
+  // 15s from crash-log. This replaces reliance on localStorage,
+  // which never produced a single report from the real device.
+  useEffect(() => {
+    startServerSession((record) => {
+      setPreviousCrash((prev) =>
+        !prev || record.heartbeatAt > prev.heartbeatAt ? record : prev,
+      );
+    });
+  }, []);
+
+  // Upload the previous session's crash heartbeat to the server
+  // once, so where it died (surface/step/heap/error) is readable
+  // evidence instead of living only in this phone's localStorage.
+  useEffect(() => {
+    if (!previousCrash) return;
+    const key = "wu-xian-hua-bu-crash-reported-v1";
+    try {
+      if (window.localStorage.getItem(key) === String(previousCrash.heartbeatAt))
+        return;
+    } catch {
+      // Storage blocked: still try the upload; server dedupes.
+    }
+    void api
+      .reportCrash({
+        startedAt: previousCrash.startedAt,
+        heartbeatAt: previousCrash.heartbeatAt,
+        surface: previousCrash.surface,
+        detail: previousCrash.detail,
+        record: JSON.stringify(previousCrash).slice(0, 4000),
+      })
+      .then(() => {
+        try {
+          window.localStorage.setItem(key, String(previousCrash.heartbeatAt));
+        } catch {
+          // ignore
+        }
+      })
+      .catch(() => {
+        // Next launch retries.
+      });
+    // Once per previous-crash record.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previousCrash?.heartbeatAt]);
+
+  // Entering 短剧 production: drop the heavy home/canvas list
+  // caches (warehouse 300 rows, assets 200+, stage projects with
+  // full scene JSON) so their data does not sit in the WebView
+  // heap through production. They refetch when home reopens.
+  useEffect(() => {
+    if (!dramaOpen) return;
+    for (const queryKey of [
+      ["warehouse"],
+      ["assets"],
+      ["stage-projects"],
+      ["drama-sessions"],
+      ["drama-recovery"],
+    ]) {
+      queryClient.removeQueries({ queryKey });
+    }
+  }, [dramaOpen, queryClient]);
+
+  // Warehouse thumbnail backfill （闪退降负）: most finished jobs have
+  // NO server thumbnail (only drama-dialog items got one), so the
+  // home wall / warehouse panel decoded full-res originals and
+  // mounted a <video> decoder per video card. Backfill strictly
+  // one at a time in the background: stream the original up in
+  // slices (never decoded on the phone), ffmpeg makes the ≤480px
+  // preview, recorded on the job for every future list. Paused
+  // while drama/stage is open or the page is hidden; capped per
+  // session so it never becomes a background storm.
+  const thumbBackfillBusy = useRef(false);
+  const thumbBackfillFailed = useRef<Set<string>>(new Set());
+  const thumbBackfillCount = useRef(0);
+  const thumbBackfillStartAt = useRef(Date.now() + 90_000);
+  const [thumbBackfillTick, setThumbBackfillTick] = useState(0);
+  useEffect(() => {
+    if (
+      thumbBackfillBusy.current ||
+      dramaOpen ||
+      stageSession ||
+      thumbBackfillCount.current >= 30
+    ) {
+      return;
+    }
+    // Idle delay: never compete with boot/first interaction (and
+    // never stream originals during the first minute on home).
+    const waitMs = thumbBackfillStartAt.current - Date.now();
+    if (waitMs > 0) {
+      const t = window.setTimeout(
+        () => setThumbBackfillTick((n) => n + 1),
+        waitMs,
+      );
+      return () => window.clearTimeout(t);
+    }
+    if (document.hidden) {
+      const t = window.setTimeout(
+        () => setThumbBackfillTick((n) => n + 1),
+        8000,
+      );
+      return () => window.clearTimeout(t);
+    }
+    const items = [
+      ...(homeWarehouseQuery.data?.items ?? []),
+      ...(warehouseQuery.data?.items ?? []),
+    ];
+    const item = items.find(
+      (i) => !i.thumbUrl && !thumbBackfillFailed.current.has(i.jobId),
+    );
+    if (!item) return;
+    thumbBackfillBusy.current = true;
+    void (async () => {
+      try {
+        const staged = await streamUploadToHost(
+          item.url,
+          item.blobKey,
+          item.kind === "video" ? "mp4" : "jpg",
+        );
+        await api.makeMediaThumb({
+          uploadId: staged.uploadId,
+          ext: mediaStagedExt(staged.ext, item.kind === "video" ? "mp4" : "jpg"),
+          jobId: item.jobId,
+        });
+        thumbBackfillCount.current += 1;
+        void queryClient.invalidateQueries({ queryKey: ["warehouse"] });
+      } catch {
+        thumbBackfillFailed.current.add(item.jobId);
+      } finally {
+        thumbBackfillBusy.current = false;
+        window.setTimeout(() => setThumbBackfillTick((n) => n + 1), 600);
+      }
+    })();
+  }, [
+    homeWarehouseQuery.data,
+    warehouseQuery.data,
+    dramaOpen,
+    stageSession,
+    thumbBackfillTick,
+    queryClient,
+  ]);
 
   const [boardId, setBoardId] = useState<number | null>(null);
   const [boardMenuOpen, setBoardMenuOpen] = useState(false);
@@ -543,12 +935,59 @@ export function App() {
 
   const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
+  const jobsRef = useRef(jobs);
+  jobsRef.current = jobs;
+  // Node ids with a startGeneration call in flight right now (reference
+  // fetch/encode + the request itself). Generation used to flip the node
+  // to "generating" only AFTER the references were fetched, so for those
+  // seconds the panel still showed an enabled 生成 button — and every
+  // extra click started ANOTHER full generation for the same node (one
+  // node accumulated 5 jobs in 5 seconds; the parallel tasks then raced
+  // delivery, one failed outright, and the node looked stuck). The lock
+  // plus the immediate optimistic flip below close that window.
+  const genInFlightRef = useRef<Set<string>>(new Set());
   const edgesRef = useRef(edges);
   edgesRef.current = edges;
   const imageUrlsRef = useRef(imageUrls);
   imageUrlsRef.current = imageUrls;
   const viewportRef = useRef(viewport);
-  viewportRef.current = viewport;
+  // True while a pan/pinch/drag/wheel gesture is live: theme.css
+  // drops chrome backdrop-blur + decorative animations for the
+  // duration, and the edge particles' SMIL clock pauses (below).
+  const [gesturing, setGesturing] = useState(false);
+  const gesturingRef = useRef(false);
+  const setGesturingBoth = useCallback((v: boolean) => {
+    if (gesturingRef.current === v) return;
+    gesturingRef.current = v;
+    setGesturing(v);
+  }, []);
+  const edgesSvgRef = useRef<SVGSVGElement | null>(null);
+  useEffect(() => {
+    const svg = edgesSvgRef.current;
+    if (!svg) return;
+    if (gesturing) svg.pauseAnimations();
+    else svg.unpauseAnimations();
+  }, [gesturing]);
+  // Pointer/wheel events can fire faster than the display refresh;
+  // coalesce viewport commits to one React render per frame. The
+  // ref updates immediately so hit-testing math stays exact.
+  const pendingVpRef = useRef<Viewport | null>(null);
+  const vpRafRef = useRef(0);
+  const scheduleViewport = useCallback((vp: Viewport) => {
+    viewportRef.current = vp;
+    pendingVpRef.current = vp;
+    if (vpRafRef.current) return;
+    vpRafRef.current = requestAnimationFrame(() => {
+      vpRafRef.current = 0;
+      const next = pendingVpRef.current;
+      pendingVpRef.current = null;
+      if (next) setViewport(next);
+    });
+  }, []);
+  const wheelIdleRef = useRef(0);
+  // Keep the ref in sync with committed state, except while a
+  // coalesced gesture commit is pending (the ref is ahead then).
+  if (!pendingVpRef.current) viewportRef.current = viewport;
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
   const boardIdRef = useRef(boardId);
@@ -558,6 +997,31 @@ export function App() {
 
   const undoStack = useRef<Snapshot[]>([]);
   const redoStack = useRef<Snapshot[]>([]);
+  // Undo snapshots are full structuredClones of every node — a
+  // stage node alone carries up to 120KB of scene JSON, so 100
+  // snapshots could pin tens of MB in the WebView heap （闪退降负）.
+  // Cap by estimated serialized size as well as count: keep at
+  // most ~6MB of history, oldest dropped first.
+  const snapshotBytes = useRef(new WeakMap<Snapshot, number>());
+  const trimHistory = useCallback((stack: Snapshot[]) => {
+    let total = 0;
+    for (const snap of stack) {
+      let bytes = snapshotBytes.current.get(snap);
+      if (bytes == null) {
+        try {
+          bytes = JSON.stringify(snap).length;
+        } catch {
+          bytes = 0;
+        }
+        snapshotBytes.current.set(snap, bytes);
+      }
+      total += bytes;
+    }
+    while (stack.length > 1 && (stack.length > 40 || total > 6_000_000)) {
+      const dropped = stack.shift();
+      if (dropped) total -= snapshotBytes.current.get(dropped) ?? 0;
+    }
+  }, []);
   const [, bumpHistory] = useReducer((x: number) => x + 1, 0);
   const lastNudgePush = useRef(0);
 
@@ -641,10 +1105,10 @@ export function App() {
     undoStack.current.push(
       structuredClone({ nodes: nodesRef.current, edges: edgesRef.current }),
     );
-    if (undoStack.current.length > 100) undoStack.current.shift();
+    trimHistory(undoStack.current);
     redoStack.current = [];
     bumpHistory();
-  }, []);
+  }, [trimHistory]);
 
   const commitNodes = useCallback(
     (next: CanvasNode[]) => {
@@ -661,6 +1125,7 @@ export function App() {
     redoStack.current.push(
       structuredClone({ nodes: nodesRef.current, edges: edgesRef.current }),
     );
+    trimHistory(redoStack.current);
     setNodes(prev.nodes);
     setEdges(prev.edges);
     setSelection((sel) =>
@@ -669,7 +1134,7 @@ export function App() {
     setSelectedEdgeId(null);
     scheduleSave();
     bumpHistory();
-  }, [scheduleSave]);
+  }, [scheduleSave, trimHistory]);
 
   const redo = useCallback(() => {
     const next = redoStack.current.pop();
@@ -677,6 +1142,7 @@ export function App() {
     undoStack.current.push(
       structuredClone({ nodes: nodesRef.current, edges: edgesRef.current }),
     );
+    trimHistory(undoStack.current);
     setNodes(next.nodes);
     setEdges(next.edges);
     setSelection((sel) =>
@@ -685,7 +1151,7 @@ export function App() {
     setSelectedEdgeId(null);
     scheduleSave();
     bumpHistory();
-  }, [scheduleSave]);
+  }, [scheduleSave, trimHistory]);
 
   // ---- coordinate helpers ---------------------------------------------------
   const getLocal = (clientX: number, clientY: number) => {
@@ -848,7 +1314,7 @@ export function App() {
   }, [commitNodes, nextZ]);
 
   const addGenNode = useCallback(
-    (kind: "image" | "video") => {
+    (kind: "image" | "video", providerId?: number | null) => {
       const c = centerWorld();
       const aspect: Aspect = "16:9";
       const { w, h } = sizeForAspect(aspect);
@@ -868,6 +1334,13 @@ export function App() {
         genKind: kind,
         aspect,
         durationSec: 5,
+        // New image nodes default to 高清 2K — the user asked for
+        // high-resolution generation outright; the panel's 分辨率
+        // chips can drop a node back to 标准 or push it to 超清 4K.
+        // Videos default to 标准 (their "high" is the 1080p table).
+        resolution: kind === "image" ? "high" : "standard",
+        // Flow panel creates nodes pre-pointed at the Gemini config.
+        providerId: providerId ?? null,
         genStatus: "idle",
         jobId: null,
         genError: null,
@@ -880,6 +1353,905 @@ export function App() {
     },
     [centerWorld, nextZ, pushHistory, scheduleSave],
   );
+
+  // 延长片段 / 文字改视频 (Video 2): spawn a new video gen node wired
+  // from the source clip. The source travels as a reference VIDEO
+  // (startGeneration streams it to the host; the server task passes
+  // it as a video input), genMode tells the prompt composer which
+  // continuation/edit instruction to attach. The original node and
+  // its result are untouched.
+  const deriveVideoNode = useCallback(
+    (source: CanvasNode, mode: "extend" | "edit") => {
+      const aspect = (source.aspect ?? "16:9") as Aspect;
+      const { w, h } = sizeForAspect(aspect);
+      const node: CanvasNode = {
+        id: uid(),
+        type: "gen",
+        x: source.x + source.w + 64,
+        y: source.y,
+        w,
+        h,
+        rotation: 0,
+        z: nextZ(),
+        text:
+          mode === "extend"
+            ? "延长上一段视频：从上一段结尾无缝继续，接下来发生——（在这里写后续剧情/动作/台词）"
+            : "按文字修改上一段视频：保留人物、场景和镜头，把——（在这里写要改什么，如：换成雨夜、台词改成…、结尾加一个回头）",
+        blobKey: null,
+        color: null,
+        genKind: "video",
+        aspect,
+        durationSec:
+          mode === "extend"
+            ? 20
+            : (VIDEO_DURATIONS as readonly number[]).includes(
+                  source.durationSec ?? 10,
+                )
+              ? (source.durationSec ?? 10)
+              : 10,
+        resolution: "standard",
+        providerId: null,
+        audioOpts: source.audioOpts ?? ["dialogue", "ambient"],
+        genMode: mode,
+        genStatus: "idle",
+        jobId: null,
+        genError: null,
+      };
+      pushHistory();
+      setNodes([...nodesRef.current, node]);
+      setEdges([
+        ...edgesRef.current,
+        { id: uid(), fromId: source.id, toId: node.id },
+      ]);
+      setSelection([node.id]);
+      setSelectedEdgeId(null);
+      scheduleSave();
+      setNotice(
+        mode === "extend"
+          ? "已建延长节点：原片作参考视频连入，写好后续剧情点生成"
+          : "已建改视频节点：原片作参考视频连入，写好要改什么点生成",
+      );
+    },
+    [nextZ, pushHistory, scheduleSave],
+  );
+
+  // ---- 3D 预演台 ------------------------------------------------------------
+  // The stage is its own workspace, separate from the canvas:
+  // entering a prompt opens the stage itself (no canvas node is
+  // created, the canvas is never shown), the finished animation is
+  // saved to the 素材库 （预演动画） by default, and importing it to
+  // a canvas is an explicit choice afterwards (exportStage below,
+  // or 导入画布 on a library entry). A stage NODE only exists after
+  // such an import; opening one re-enters the same stage and edits
+  // write back to both the node and the library entry.
+  const openStageSession = useCallback(
+    (session: Omit<StageSession, "key">) => {
+      setHomeOpen(false);
+      setLibraryOpen(false);
+      setStageSession({ ...session, key: uid() });
+    },
+    [setStageSession],
+  );
+
+  // Save the open animation into the 素材库. Empty stages save
+  // nothing (no junk entries); a real scene updates its existing
+  // library entry in place instead of piling up copies.
+  const saveStageToLibrary = useCallback(
+    async (scene: StageScene, coverBlob: Blob | null) => {
+      if (!scene.actors.length && !scene.props.length) return;
+      const session = stageSessionRef.current;
+      let coverDataBase64: string | undefined;
+      let coverMimeType: "image/png" | "image/jpeg" | "image/webp" | undefined;
+      if (coverBlob) {
+        const file = new File([coverBlob], "stage-cover.png", {
+          type: coverBlob.type || "image/png",
+        });
+        const encoded = await fileToBase64(file);
+        coverDataBase64 = encoded.dataBase64;
+        coverMimeType =
+          encoded.mimeType === "image/jpeg" ||
+          encoded.mimeType === "image/webp"
+            ? encoded.mimeType
+            : "image/png";
+      }
+      const name = (
+        scene.prompt?.trim() ||
+        scene.summary?.trim() ||
+        "3D 预演动画"
+      ).slice(0, 40);
+      const saved = await api.saveStageProject({
+        id: session?.projectId ?? null,
+        name,
+        prompt: scene.prompt ?? "",
+        scene: JSON.stringify(scene),
+        coverDataBase64,
+        coverMimeType,
+      });
+      if (stageSessionRef.current) {
+        stageSessionRef.current = {
+          ...stageSessionRef.current,
+          projectId: saved.id,
+        };
+      }
+      clearStageRecovery();
+      void queryClient.invalidateQueries({ queryKey: ["stage-projects"] });
+    },
+    [queryClient],
+  );
+
+  // Canvas toolbar / home entrances with no prompt: enter the stage
+  // directly. From home it reopens the most recent library previs
+  // (so the built animation is still there) and closing returns
+  // home; from the canvas toolbar it starts a fresh stage and
+  // closing returns to the canvas. Neither creates a canvas node.
+  const openStageFromHome = useCallback(async () => {
+    // The list query is gated off at boot; fetch the latest project
+    // (and its scene) on demand instead of holding every scene in
+    // memory from page load.
+    try {
+      const { projects } = await api.listStageProjects({ limit: 1 });
+      const latest = projects[0];
+      if (latest) {
+        const full = await api.getStageProject({ id: latest.id });
+        openStageSession({
+          projectId: full.id,
+          nodeId: null,
+          scene: parseStageScene(full.scene),
+          returnTo: "home",
+        });
+        return;
+      }
+    } catch {
+      // Fall through to a fresh stage; the library entry is still
+      // reachable from home if the fetch was transient.
+    }
+    openStageSession({
+      projectId: null,
+      nodeId: null,
+      scene: emptyStageScene(),
+      returnTo: "home",
+    });
+  }, [openStageSession]);
+
+  const openFreshStageFromCanvas = useCallback(() => {
+    openStageSession({
+      projectId: null,
+      nodeId: null,
+      scene: emptyStageScene(),
+      returnTo: "canvas",
+    });
+  }, [openStageSession]);
+
+  // Reopen a library previs inside the stage (home 素材库 wall /
+  // library panel 预演动画 tab) — replay and keep editing there;
+  // it does not land on the canvas unless imported.
+  const openStageProject = useCallback(
+    async (project: StageProject, returnTo: "home" | "canvas") => {
+      try {
+        const full = await api.getStageProject({ id: project.id });
+        openStageSession({
+          projectId: full.id,
+          nodeId: null,
+          scene: parseStageScene(full.scene),
+          returnTo,
+        });
+      } catch (err) {
+        setNotice(
+          err instanceof Error ? err.message : "打开预演动画失败，再试一次",
+        );
+      }
+    },
+    [openStageSession],
+  );
+
+  // Open a stage node already imported onto this canvas.
+  const openStageNode = useCallback(
+    (nodeId: string) => {
+      const node = nodesRef.current.find(
+        (n) => n.id === nodeId && n.type === "stage",
+      );
+      if (!node) return;
+      openStageSession({
+        projectId: null,
+        nodeId: node.id,
+        scene: parseStageScene(node.stageData),
+        returnTo: "canvas",
+      });
+    },
+    [openStageSession],
+  );
+
+  // Import a library previs to the canvas as a stage node — the
+  // explicit choice, from the library entry. The library copy
+  // stays; the node carries the same scene + cover as its face.
+  const importStageProjectToCanvas = useCallback(
+    async (project: StageProject) => {
+      let full: Awaited<ReturnType<typeof api.getStageProject>>;
+      try {
+        full = await api.getStageProject({ id: project.id });
+      } catch (err) {
+        setNotice(
+          err instanceof Error ? err.message : "导入预演动画失败，再试一次",
+        );
+        return;
+      }
+      const scene = parseStageScene(full.scene);
+      const aspect = (
+        ASPECTS.includes(scene.aspect as Aspect) ? scene.aspect : "16:9"
+      ) as Aspect;
+      const base = sizeForAspect(aspect);
+      const long = typicalLongEdge(nodesRef.current);
+      const scale = long / Math.max(base.w, base.h);
+      const w = Math.round(base.w * scale);
+      const h = Math.round(base.h * scale);
+      const c = centerWorld();
+      const node: CanvasNode = {
+        id: uid(),
+        type: "stage",
+        x: c.x - w / 2,
+        y: c.y - h / 2,
+        w,
+        h,
+        rotation: 0,
+        z: nextZ(),
+        text: null,
+        blobKey: project.coverBlobKey,
+        color: null,
+        stageData: full.scene,
+      };
+      if (project.coverBlobKey && project.coverUrl) {
+        setImageUrls((prev) => ({
+          ...prev,
+          [project.coverBlobKey as string]: project.coverUrl as string,
+        }));
+      }
+      pushHistory();
+      setNodes([...nodesRef.current, node]);
+      setSelection([node.id]);
+      setSelectedEdgeId(null);
+      setLibraryOpen(false);
+      setHomeOpen(false);
+      scheduleSave();
+      setNotice("预演台已导入画布，素材库里也保留了一份");
+    },
+    [centerWorld, nextZ, pushHistory, scheduleSave],
+  );
+
+  const deleteStageProject = useCallback(
+    async (project: StageProject) => {
+      try {
+        await api.deleteStageProject({ id: project.id });
+        void queryClient.invalidateQueries({ queryKey: ["stage-projects"] });
+        setNotice(`已从素材库删除预演动画「${project.name}」`);
+      } catch (err) {
+        setNotice(
+          err instanceof Error ? err.message : "删除预演动画失败，再试一次",
+        );
+      }
+    },
+    [queryClient],
+  );
+
+  const closeStage = useCallback(
+    (scene: StageScene) => {
+      const session = stageSessionRef.current;
+      // Intentional close: never auto-reopen this build on reload.
+      dismissStageRecovery(
+        session?.resume?.jobId ?? readStageRecovery()?.jobId ?? null,
+      );
+      clearStageRecovery();
+      setStageSession(null);
+      if (!session) return;
+      // Default: the animation stays in the 素材库, not the canvas.
+      const hasScene = scene.actors.length > 0 || scene.props.length > 0;
+      if (hasScene) {
+        // saveStageToLibrary reads the session ref for the project
+        // id; restore it for this final save, then clear.
+        stageSessionRef.current = session;
+        void saveStageToLibrary(scene, null)
+          .then(() => {
+            if (stageSessionRef.current === session) {
+              stageSessionRef.current = null;
+            }
+            setNotice("预演动画已存入素材库，未导入画布");
+          })
+          .catch(() => {
+            if (stageSessionRef.current === session) {
+              stageSessionRef.current = null;
+            }
+            setNotice("预演动画存入素材库失败，再打开预演台点保存重试");
+          });
+      }
+      if (session.nodeId) {
+        const id = session.nodeId;
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === id ? { ...n, stageData: JSON.stringify(scene) } : n,
+          ),
+        );
+        scheduleSave();
+      }
+      if (session.returnTo === "home") {
+        setHomeWallTab("assets");
+        setHomeOpen(true);
+      }
+    },
+    [saveStageToLibrary, scheduleSave, setStageSession],
+  );
+
+  // Crash/reload recovery, once on open: if the last build never
+  // reached the 素材库 (page died near the end of building — the
+  // reported 闪退）, reopen the stage with everything already built
+  // and resume/save it instead of losing it. Local marker first
+  // (written per batch), then the server's latest planning job
+  // (covers a cleared marker / another device). A build the user
+  // closed or saved on purpose is dismissed and never resurrects.
+  const stageRecoveryCheckedRef = useRef(false);
+  useEffect(() => {
+    if (stageRecoveryCheckedRef.current) return;
+    stageRecoveryCheckedRef.current = true;
+    const WEEK = 7 * 24 * 60 * 60 * 1000;
+    const reopen = (recovery: StageRecovery) => {
+      if (stageSessionRef.current) return;
+      openStageSession({
+        projectId: null,
+        nodeId: null,
+        scene: parseStageScene(recovery.scene),
+        description: recovery.description,
+        providerId: recovery.providerId,
+        resume: recovery,
+        returnTo: "home",
+      });
+      setNotice(
+        recovery.status === "done"
+          ? "已恢复上次搭建完成的动画，正在播放并存入素材库"
+          : `已恢复上次搭建进度（${recovery.stage}/4 步），接着搭`,
+      );
+    };
+    const marker = readStageRecovery();
+    if (
+      marker &&
+      Date.now() - marker.updatedAt < WEEK &&
+      !isStageRecoveryDismissed(marker.jobId)
+    ) {
+      reopen(marker);
+      return;
+    }
+    if (marker) clearStageRecovery();
+    void (async () => {
+      try {
+        const { job, savedProjectId } = await api.getLatestStagePlanJob({});
+        if (!job || stageSessionRef.current) return;
+        if (Date.now() - job.updatedAt > WEEK) return;
+        if (isStageRecoveryDismissed(job.jobId)) return;
+        // Finished + already in the library = nothing to recover.
+        if (job.status === "done" && savedProjectId != null) return;
+        reopen({
+          jobId: job.jobId,
+          description: job.description,
+          providerId: job.providerId,
+          stage: job.stage,
+          status: job.status,
+          scene: job.scene,
+          updatedAt: job.updatedAt,
+        });
+      } catch {
+        // Recovery is best-effort; the stage still opens normally.
+      }
+    })();
+    // Mount only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Import from the previs stage to the canvas （导入到画布） — the
+  // OPTIONAL step, only when the user picks it; by default the
+  // animation just stays in the 素材库. Kinds: stage (the previs
+  // itself as a stage node), video (recorded camera view), image
+  // (camera frame), shots (one frame per storyboard shot), gen
+  // (previs video + optional character reference + original prompt
+  // auto-built into a wired gen-video node). Importing also keeps
+  // the library entry, closes the stage, lands on the canvas with
+  // the new node(s) selected and centered.
+  const exportStage = useCallback(
+    async (
+      kind: StageExportKind,
+      scene: StageScene,
+      blobs: Blob[],
+      character?: { blobKey: string; url: string; name: string } | null,
+    ) => {
+      const session = stageSessionRef.current;
+      const stageNode = session?.nodeId
+        ? nodesRef.current.find((n) => n.id === session.nodeId)
+        : undefined;
+      if (!blobs.length) return;
+      try {
+        const aspect = (
+          ASPECTS.includes(scene.aspect as Aspect) ? scene.aspect : "16:9"
+        ) as Aspect;
+        const base = sizeForAspect(aspect);
+        const long = typicalLongEdge(nodesRef.current);
+        const scale = long / Math.max(base.w, base.h);
+        const mediaW = Math.round(base.w * scale);
+        const mediaH = Math.round(base.h * scale);
+        // Import landing spot: beside the stage node when the
+        // session came from one, else the canvas center.
+        const center = centerWorld();
+        const anchorX = stageNode
+          ? stageNode.x + stageNode.w + 48
+          : center.x - mediaW / 2;
+        const anchorY = stageNode ? stageNode.y : center.y - mediaH / 2;
+        let z = nextZ();
+        const created: CanvasNode[] = [];
+        const newEdges: { id: string; fromId: string; toId: string }[] = [];
+        let faceBlobKey: string | null = null;
+        let notice = "";
+        let selectId = "";
+
+        const upload = async (blob: Blob, name: string) => {
+          const isVideo = blob.type.startsWith("video");
+          // Previs video lands as MP4: recorded MP4 chunk-uploads
+          // as-is, WebM fallback transcodes on the server (mp4.ts).
+          const res = isVideo
+            ? await uploadVideoAsMp4(blob, (label) => setNotice(label))
+            : await (async () => {
+                const file = new File([blob], name, {
+                  type: blob.type || "image/png",
+                });
+                const { dataBase64, mimeType } = await fileToBase64(file);
+                return api.uploadImage({ dataBase64, mimeType });
+              })();
+          setImageUrls((prev) => ({ ...prev, [res.blobKey]: res.url }));
+          return res;
+        };
+        const mediaNode = (
+          type: "image" | "video",
+          blobKey: string,
+          x: number,
+          y: number,
+          text: string | null = null,
+        ): CanvasNode => ({
+          id: uid(),
+          type,
+          x,
+          y,
+          w: mediaW,
+          h: mediaH,
+          rotation: 0,
+          z: z++,
+          text,
+          blobKey,
+          color: null,
+        });
+
+        if (kind === "shots") {
+          const shots = scene.shots ?? [];
+          for (let i = 0; i < blobs.length; i++) {
+            const blob = blobs[i];
+            if (!blob) continue;
+            const res = await upload(blob, `previs-shot-${i + 1}.png`);
+            if (i === 0) faceBlobKey = res.blobKey;
+            const shot = shots[i];
+            created.push(
+              mediaNode(
+                "image",
+                res.blobKey,
+                anchorX + i * (mediaW + 32),
+                anchorY,
+                shot ? `镜${i + 1}「${shot.title}」` : `分镜 ${i + 1}`,
+              ),
+            );
+          }
+          selectId = created[0]?.id ?? "";
+          notice = `已导入 ${created.length} 张分镜图到画布，可连到生成节点作构图参考`;
+        } else if (kind === "gen") {
+          const blob = blobs[0];
+          if (!blob) return;
+          const res = await upload(blob, "previs.mp4");
+          const previsNode = mediaNode(
+            "video",
+            res.blobKey,
+            anchorX,
+            anchorY,
+            "3D 预演视频（运镜与构图参考，非风格参考）",
+          );
+          created.push(previsNode);
+          // Keyframe stills （镜N首帧/尾帧） captured by the stage:
+          // references reach the generator as images, so these are
+          // the visual anchor. Edge order below defines the
+          // 参考图 numbering the prompt describes: keyframes first,
+          // then character, previs video last.
+          const frameTimes = stageKeyframeTimes(scene);
+          const keyframeBlobs = blobs.slice(1, 1 + frameTimes.length);
+          const keyframeLabels: string[] = [];
+          const keyframeNodes: CanvasNode[] = [];
+          const kfW = Math.round(mediaW * 0.62);
+          const kfH = Math.round(mediaH * 0.62);
+          for (let i = 0; i < keyframeBlobs.length; i++) {
+            const kfBlob = keyframeBlobs[i];
+            const frame = frameTimes[i];
+            if (!kfBlob || !frame) continue;
+            const kfRes = await upload(kfBlob, `previs-keyframe-${i + 1}.jpg`);
+            keyframeLabels.push(frame.label);
+            keyframeNodes.push({
+              ...mediaNode(
+                "image",
+                kfRes.blobKey,
+                anchorX + i * (kfW + 24),
+                anchorY + mediaH + 40,
+                `预演关键帧 · ${frame.label}（构图参考）`,
+              ),
+              w: kfW,
+              h: kfH,
+            });
+          }
+          created.push(...keyframeNodes);
+          let characterNode: CanvasNode | null = null;
+          if (character) {
+            setImageUrls((prev) => ({
+              ...prev,
+              [character.blobKey]: character.url,
+            }));
+            characterNode = mediaNode(
+              "image",
+              character.blobKey,
+              anchorX,
+              anchorY + mediaH + 40 + (keyframeNodes.length ? kfH + 40 : 0),
+              `角色参考：${character.name}`,
+            );
+            created.push(characterNode);
+          }
+          const promptParts = [
+            scene.prompt
+              ? `画面内容：${scene.prompt}`
+              : "画面内容：（在这里写主体是谁、在什么场景、什么风格）",
+            describeStageTimeline(scene, keyframeLabels),
+            character
+              ? `人物外观以参考图 ${keyframeLabels.length + 1}（角色参考图）为准，保持一致；关键帧只管构图与走位，不管人物长相。`
+              : "",
+          ].filter(Boolean);
+          const genNode: CanvasNode = {
+            id: uid(),
+            type: "gen",
+            x: previsNode.x + mediaW + 64,
+            y: anchorY,
+            w: mediaW,
+            h: mediaH,
+            rotation: 0,
+            z: z++,
+            text: promptParts.join("\n"),
+            blobKey: null,
+            color: null,
+            genKind: "video",
+            aspect,
+            durationSec: (VIDEO_DURATIONS as readonly number[]).includes(scene.duration) ? scene.duration : 5,
+            resolution: "standard",
+            genStatus: "idle",
+            jobId: null,
+            genError: null,
+            providerId: null,
+          };
+          created.push(genNode);
+          // Edge order = reference numbering in the prompt:
+          // keyframes, character, previs video last.
+          for (const kfNode of keyframeNodes) {
+            newEdges.push({ id: uid(), fromId: kfNode.id, toId: genNode.id });
+          }
+          if (characterNode) {
+            newEdges.push({
+              id: uid(),
+              fromId: characterNode.id,
+              toId: genNode.id,
+            });
+          }
+          newEdges.push({ id: uid(), fromId: previsNode.id, toId: genNode.id });
+          selectId = genNode.id;
+          notice = `已建好生视频节点：${keyframeNodes.length} 张分镜关键帧 + 预演视频（运镜与构图参考）${character ? " + 角色参考图" : ""}已连线，时间轴指令已写入提示词，点生成即可。视频模型对参考的遵循是概率性的，不能保证逐帧一致。`;
+        } else if (kind === "stage") {
+          const blob = blobs[0];
+          if (!blob) return;
+          const res = await upload(blob, "previs-cover.png");
+          faceBlobKey = res.blobKey;
+          const node: CanvasNode = {
+            id: uid(),
+            type: "stage",
+            x: anchorX,
+            y: anchorY,
+            w: mediaW,
+            h: mediaH,
+            rotation: 0,
+            z: z++,
+            text: null,
+            blobKey: res.blobKey,
+            color: null,
+            stageData: JSON.stringify(scene),
+          };
+          created.push(node);
+          selectId = node.id;
+          notice = "预演台已导入画布，素材库里也保留了一份";
+        } else {
+          const blob = blobs[0];
+          if (!blob) return;
+          const isVideo = kind === "video";
+          const res = await upload(
+            blob,
+            isVideo ? "previs.mp4" : "previs.png",
+          );
+          if (!isVideo) faceBlobKey = res.blobKey;
+          const node = mediaNode(
+            isVideo ? "video" : "image",
+            res.blobKey,
+            anchorX,
+            anchorY,
+            isVideo ? "3D 预演视频" : kind === "depth" ? "3D 预演深度参考帧" : "3D 预演机位图",
+          );
+          created.push(node);
+          selectId = node.id;
+          notice = isVideo
+            ? "预演视频已导入画布，可连到生视频节点作运镜参考"
+            : kind === "depth"
+              ? "深度参考帧已导入画布，可连到支持深度/运动参考的生成节点"
+              : "机位截图已导入画布，可连到生成节点作构图参考";
+        }
+
+        // The library entry stays regardless of the import.
+        try {
+          await saveStageToLibrary(
+            scene,
+            kind === "video" || kind === "gen" ? null : (blobs[0] ?? null),
+          );
+        } catch {
+          // Import still proceeds; the stage autosave already ran
+          // when planning finished in the common path.
+        }
+        pushHistory();
+        setNodes([
+          ...nodesRef.current.map((n) =>
+            stageNode && n.id === stageNode.id
+              ? {
+                  ...n,
+                  stageData: JSON.stringify(scene),
+                  blobKey: faceBlobKey ?? n.blobKey,
+                }
+              : n,
+          ),
+          ...created,
+        ]);
+        if (newEdges.length) {
+          setEdges([...edgesRef.current, ...newEdges]);
+        }
+        setSelection(selectId ? [selectId] : []);
+        setSelectedEdgeId(null);
+        // Back to the canvas, centered on what was just created.
+        setHomeOpen(false);
+        setStageSession(null);
+        if (created.length) {
+          const minX = Math.min(...created.map((n) => n.x));
+          const minY = Math.min(...created.map((n) => n.y));
+          const maxX = Math.max(...created.map((n) => n.x + n.w));
+          const maxY = Math.max(...created.map((n) => n.y + n.h));
+          const size = sizeRef.current;
+          if (size.w && size.h) {
+            const zoom = clamp(
+              Math.min(
+                size.w / (maxX - minX + 160),
+                size.h / (maxY - minY + 160),
+              ),
+              MIN_ZOOM,
+              1.2,
+            );
+            setViewportBoth({
+              x: size.w / 2 - ((minX + maxX) / 2) * zoom,
+              y: size.h / 2 - ((minY + maxY) / 2) * zoom,
+              zoom,
+            });
+          }
+        }
+        scheduleSave();
+        setNotice(notice);
+      } catch (err) {
+        setNotice(
+          err instanceof Error ? err.message : "导入画布失败，再试一次",
+        );
+      }
+    },
+    [centerWorld, nextZ, pushHistory, saveStageToLibrary, scheduleSave, setStageSession, setViewportBoth],
+  );
+
+  // ---- home screen submits --------------------------------------------------
+  // 3D 预演台 tab: the prompt goes straight INTO the stage — it
+  // opens the 预演台 itself and plans there. No canvas node is
+  // created and the canvas is never shown; the finished animation
+  // lands in the 素材库 by default, and closing returns home.
+  const homeStageSubmit = useCallback(
+    (submit: HomeSubmit) => {
+      const scene = emptyStageScene();
+      scene.aspect = ASPECTS.includes(submit.aspect as Aspect)
+        ? submit.aspect
+        : "16:9";
+      scene.duration = (VIDEO_DURATIONS as readonly number[]).includes(submit.duration) ? submit.duration : 5;
+      openStageSession({
+        projectId: null,
+        nodeId: null,
+        scene,
+        description: submit.description,
+        providerId: submit.providerId,
+        returnTo: "home",
+      });
+    },
+    [openStageSession],
+  );
+
+  // 自由创作 tab: lay out a keyframe-image → video node chain with the
+  // description as both prompts, ready to generate / rework per node.
+  const homeFreeSubmit = useCallback(
+    (submit: HomeSubmit) => {
+      const c = centerWorld();
+      const aspect = (
+        ASPECTS.includes(submit.aspect as Aspect) ? submit.aspect : "16:9"
+      ) as Aspect;
+      const { w, h } = sizeForAspect(aspect);
+      let z = nextZ();
+      const imageNode: CanvasNode = {
+        id: uid(),
+        type: "gen",
+        x: c.x - w - 40,
+        y: c.y - h / 2,
+        w,
+        h,
+        rotation: 0,
+        z: z++,
+        text: `关键帧画面：${submit.description}`,
+        blobKey: null,
+        color: null,
+        genKind: "image",
+        aspect,
+        durationSec: 5,
+        resolution: "high",
+        genStatus: "idle",
+        jobId: null,
+        genError: null,
+        providerId: null,
+      };
+      const videoNode: CanvasNode = {
+        ...imageNode,
+        id: uid(),
+        x: c.x + 40,
+        z: z++,
+        text: submit.description,
+        genKind: "video",
+        durationSec: (VIDEO_DURATIONS as readonly number[]).includes(submit.duration) ? submit.duration : 5,
+        resolution: "standard",
+      };
+      pushHistory();
+      setNodes([...nodesRef.current, imageNode, videoNode]);
+      setEdges([
+        ...edgesRef.current,
+        { id: uid(), fromId: imageNode.id, toId: videoNode.id },
+      ]);
+      setSelection([videoNode.id]);
+      setSelectedEdgeId(null);
+      scheduleSave();
+      setHomeOpen(false);
+      setNotice("已摆好关键帧 → 视频节点链，先生成关键帧，再生成视频");
+    },
+    [centerWorld, nextZ, pushHistory, scheduleSave],
+  );
+
+  // 剧情短剧 card: opens the drama studio （梗概/剧本 -> 大纲/分镜 ->
+  // 对话框一条龙生成人物四视图套图/场景图/逐镜视频 -> 拼接成片）; the
+  // typed text seeds it.
+  const homeDramaSubmit = useCallback((description: string) => {
+    setDramaSeed(description);
+    setDramaView("resume");
+    setDramaOpen(true);
+  }, []);
+
+  // 画布 Agent: lay its planned node graph out in columns by depth.
+  const applyAgentPlan = useCallback(
+    (plan: AgentPlan) => {
+      const c = centerWorld();
+      let z = nextZ();
+      const depth = new Map<string, number>();
+      const depthOf = (key: string, seen: Set<string>): number => {
+        if (depth.has(key)) return depth.get(key) ?? 0;
+        if (seen.has(key)) return 0;
+        seen.add(key);
+        const ins = plan.edges.filter((e) => e.to === key);
+        const d = ins.length
+          ? Math.max(...ins.map((e) => depthOf(e.from, seen))) + 1
+          : 0;
+        depth.set(key, d);
+        return d;
+      };
+      const rows = new Map<number, number>();
+      const idByKey = new Map<string, string>();
+      const created: CanvasNode[] = plan.nodes.map((n) => {
+        const d = depthOf(n.key, new Set());
+        const row = rows.get(d) ?? 0;
+        rows.set(d, row + 1);
+        const aspect = (
+          ASPECTS.includes(n.aspect as Aspect) ? n.aspect : "16:9"
+        ) as Aspect;
+        const { w, h } =
+          n.kind === "text" ? { w: 320, h: 200 } : sizeForAspect(aspect);
+        const node: CanvasNode =
+          n.kind === "text"
+            ? {
+                id: uid(),
+                type: "text",
+                x: c.x + d * (w + 80) - 340,
+                y: c.y + row * (h + 46) - 200,
+                w,
+                h,
+                rotation: 0,
+                z: z++,
+                text: `${n.label}\n${n.prompt}`.slice(0, 6000),
+                blobKey: null,
+                color: null,
+              }
+            : {
+                id: uid(),
+                type: "gen",
+                x: c.x + d * (w + 80) - 340,
+                y: c.y + row * (h + 46) - 200,
+                w,
+                h,
+                rotation: 0,
+                z: z++,
+                text: n.prompt.slice(0, 6000),
+                blobKey: null,
+                color: null,
+                genKind: n.kind,
+                aspect,
+                durationSec: 5,
+                resolution: n.kind === "image" ? "high" : "standard",
+                genStatus: "idle",
+                jobId: null,
+                genError: null,
+                providerId: null,
+              };
+        idByKey.set(n.key, node.id);
+        return node;
+      });
+      const newEdges: CanvasEdge[] = plan.edges
+        .map((e) => {
+          const fromId = idByKey.get(e.from);
+          const toId = idByKey.get(e.to);
+          return fromId && toId ? { id: uid(), fromId, toId } : null;
+        })
+        .filter((e): e is CanvasEdge => !!e);
+      pushHistory();
+      setNodes([...nodesRef.current, ...created]);
+      setEdges([...edgesRef.current, ...newEdges]);
+      setSelection(created.length ? [created[created.length - 1]?.id ?? ""] : []);
+      setSelectedEdgeId(null);
+      scheduleSave();
+      setNotice(`Agent 已摆好 ${created.length} 个节点：${plan.reply}`);
+    },
+    [centerWorld, nextZ, pushHistory, scheduleSave],
+  );
+
+  const addTextNode = useCallback(() => {
+    const c = centerWorld();
+    const node: CanvasNode = {
+      id: uid(),
+      type: "text",
+      x: c.x - 160,
+      y: c.y - 100,
+      w: 320,
+      h: 200,
+      rotation: 0,
+      z: nextZ(),
+      text: "",
+      blobKey: null,
+      color: null,
+    };
+    pushHistory();
+    setNodes([...nodesRef.current, node]);
+    setSelection([node.id]);
+    setSelectedEdgeId(null);
+    scheduleSave();
+  }, [centerWorld, nextZ, pushHistory, scheduleSave]);
 
   const addEdge = useCallback(
     (fromId: string, toId: string) => {
@@ -996,37 +2368,115 @@ export function App() {
         setNotice("先写提示词再生成");
         return;
       }
+      // One generation per node at a time. A second click while this
+      // call is still preparing (or while the node's job is pending on
+      // the server) must not start a parallel generation: the server
+      // now supersedes the old job, but preventing the duplicate here
+      // is what stops the wasted parallel tasks — and the confusing
+      // out-of-order failures they caused — in the first place.
+      const fresh = nodesRef.current.find((n) => n.id === node.id) ?? node;
+      const alreadyRunning =
+        genInFlightRef.current.has(node.id) ||
+        (fresh.genStatus === "generating" &&
+          jobsRef.current.some(
+            (j) =>
+              j.nodeId === node.id &&
+              (j.status === "queued" || j.status === "generating"),
+          ));
+      if (alreadyRunning) {
+        setNotice("这个节点正在生成中，等它完成再点生成");
+        return;
+      }
+      genInFlightRef.current.add(node.id);
+      // Enter "generating" IMMEDIATELY, before the reference fetch
+      // below (which can take seconds for large images): the node and
+      // the panel flip to their generating state on the first click,
+      // so there is no window where a second click looks harmless.
+      // Dropping the previous jobId matters just as much: keeping it
+      // wedged retries, because applyJob's stale-result guard then
+      // refused the NEW job's results (the node still pointed at the
+      // old, already-finished job), leaving the node in "generating"
+      // forever. With jobId cleared, the guard adopts the new job as
+      // soon as its first result arrives.
+      setNodes((prev) =>
+        prev.map((n) =>
+          n.id === node.id
+            ? {
+                ...n,
+                genStatus: "generating" as const,
+                genError: null,
+                jobId: null,
+              }
+            : n,
+        ),
+      );
       const kind = node.genKind ?? "image";
       const aspect = (node.aspect ?? "16:9") as Aspect;
       const durationSec = kind === "video" ? (node.durationSec ?? 5) : null;
+      const resolution = nodeResolution(node, kind);
 
       const refNodes = edgesRef.current
         .filter((e) => e.toId === node.id)
         .map((e) => nodesRef.current.find((n) => n.id === e.fromId))
         .filter((n): n is CanvasNode => !!n);
-      // No text-bearing node types remain on the canvas, so wired-in
-      // references are images only; refTexts stays in the request shape
-      // (always empty) for the server's prompt composition.
-      const refTexts: string[] = [];
+      // Wired-in text nodes contribute their text as prompt reference
+      // （大纲/台词/说明连到生成节点即生效）.
+      const refTexts: string[] = refNodes
+        .filter((rn) => rn.type === "text" && (rn.text ?? "").trim())
+        .map((rn) => (rn.text ?? "").trim().slice(0, 4000));
       // Collect every wired-in image as a reference (up to the cap).
       // A wired image that cannot be delivered must stop the generation
       // with a visible reason — proceeding without it silently produces
       // a result that ignores the user's reference, which reads exactly
       // like "the reference didn't work".
+      // Reference split (Video 2 / Image 2): wired images/stage
+      // screenshots/gen-images are reference pictures (≤20); wired
+      // videos are reference VIDEOS (≤5, streamed to the host and
+      // passed as video inputs — 延长/文字改视频/预演录像都走这条);
+      // wired audio nodes are reference audio (≤5). For IMAGE
+      // generation a wired video still contributes an extracted
+      // frame, as before. External platforms cap images at 6 and
+      // take no video/audio refs — the server refuses loudly.
+      const isVideoRef = (rn: CanvasNode) =>
+        !!rn.blobKey &&
+        (rn.type === "video" ||
+          (rn.type === "gen" && (rn.genKind ?? "image") === "video"));
+      const videoRefNodes =
+        kind === "video" ? refNodes.filter(isVideoRef) : [];
+      const audioRefNodes =
+        kind === "video"
+          ? refNodes.filter((rn) => rn.type === "audio" && !!rn.blobKey)
+          : [];
       const imageRefNodes = refNodes.filter(
         (rn) =>
+          !!rn.blobKey &&
+          !videoRefNodes.includes(rn) &&
+          !audioRefNodes.includes(rn) &&
           (rn.type === "image" ||
-            (rn.type === "gen" && (rn.genKind ?? "image") === "image")) &&
-          !!rn.blobKey,
+            rn.type === "stage" ||
+            rn.type === "video" ||
+            rn.type === "gen"),
       );
-      if (imageRefNodes.length > MAX_REF_IMAGES) {
+      const refImageCap =
+        fresh.providerId != null ? MAX_EXTERNAL_REF_IMAGES : MAX_REF_IMAGES;
+      if (imageRefNodes.length > refImageCap) {
         setNotice(
-          `参考图最多用 ${MAX_REF_IMAGES} 张，已按连线顺序取前 ${MAX_REF_IMAGES} 张`,
+          `参考图最多用 ${refImageCap} 张，已按连线顺序取前 ${refImageCap} 张`,
+        );
+      }
+      if (videoRefNodes.length > MAX_REF_VIDEOS) {
+        setNotice(
+          `参考视频最多用 ${MAX_REF_VIDEOS} 段，已按连线顺序取前 ${MAX_REF_VIDEOS} 段`,
+        );
+      }
+      if (audioRefNodes.length > MAX_REF_AUDIOS) {
+        setNotice(
+          `参考音频最多用 ${MAX_REF_AUDIOS} 段，已按连线顺序取前 ${MAX_REF_AUDIOS} 段`,
         );
       }
       const refImages: { dataBase64: string; mimeType: string }[] = [];
       let refFailed = 0;
-      for (const rn of imageRefNodes.slice(0, MAX_REF_IMAGES)) {
+      for (const rn of imageRefNodes.slice(0, refImageCap)) {
         const url = rn.blobKey
           ? imageUrlsRef.current[rn.blobKey]
           : undefined;
@@ -1037,7 +2487,10 @@ export function App() {
         try {
           const resp = await fetch(url);
           if (!resp.ok) throw new Error("读取参考图失败");
-          const encoded = await encodeRefImage(await resp.blob());
+          const blob = await resp.blob();
+          const encoded = blob.type.startsWith("video")
+            ? await encodeVideoFrame(blob)
+            : await encodeRefImage(blob);
           if (encoded) refImages.push(encoded);
           else refFailed++;
         } catch {
@@ -1060,27 +2513,72 @@ export function App() {
         );
         scheduleSave();
         setNotice(message);
+        genInFlightRef.current.delete(node.id);
         return;
       }
 
-      // Optimistically enter "generating" AND drop the previous jobId.
-      // Keeping the old jobId here wedged retries: applyJob's stale-result
-      // guard then refused the NEW job's results (the node still pointed
-      // at the old, already-finished job), leaving the node in
-      // "generating" forever. With jobId cleared, the guard adopts the
-      // new job as soon as its first result arrives.
-      setNodes((prev) =>
-        prev.map((n) =>
-          n.id === node.id
-            ? {
-                ...n,
-                genStatus: "generating" as const,
-                genError: null,
-                jobId: null,
-              }
-            : n,
-        ),
-      );
+      // Stream reference videos/audio to the host in slices (never
+      // decoded or held whole on the phone — same crash-avoidance
+      // path drama production uses). A failed stream stops the
+      // generation loudly, like a failed reference image.
+      const refVideos: { uploadId: string; ext: "webm" | "mp4" | "mov" }[] =
+        [];
+      const refAudios: { uploadId: string; ext: "mp3" | "wav" | "m4a" }[] =
+        [];
+      try {
+        for (const rn of videoRefNodes.slice(0, MAX_REF_VIDEOS)) {
+          const url = rn.blobKey
+            ? imageUrlsRef.current[rn.blobKey]
+            : undefined;
+          if (!url) throw new Error("有一段连线参考视频没能读取");
+          const staged = await streamUploadToHost(url, rn.blobKey, "mp4");
+          if (
+            staged.ext !== "mp4" &&
+            staged.ext !== "webm" &&
+            staged.ext !== "mov"
+          ) {
+            throw new Error("连线参考不是视频文件");
+          }
+          refVideos.push({ uploadId: staged.uploadId, ext: staged.ext });
+        }
+        for (const rn of audioRefNodes.slice(0, MAX_REF_AUDIOS)) {
+          const url = rn.blobKey
+            ? imageUrlsRef.current[rn.blobKey]
+            : undefined;
+          if (!url) throw new Error("有一段连线参考音频没能读取");
+          const staged = await streamUploadToHost(url, rn.blobKey, "mp3");
+          if (
+            staged.ext !== "mp3" &&
+            staged.ext !== "wav" &&
+            staged.ext !== "m4a"
+          ) {
+            throw new Error("连线参考不是音频文件（只支持 MP3/WAV/M4A）");
+          }
+          refAudios.push({ uploadId: staged.uploadId, ext: staged.ext });
+        }
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? `${err.message}，已停止生成。检查连线节点后点「重新生成」再试。`
+            : "参考视频/音频没能传给生成任务，已停止生成。";
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === node.id
+              ? {
+                  ...n,
+                  genStatus: "failed" as const,
+                  genError: message,
+                  jobId: null,
+                }
+              : n,
+          ),
+        );
+        scheduleSave();
+        setNotice(message);
+        genInFlightRef.current.delete(node.id);
+        return;
+      }
+
       try {
         const job = await api.requestGeneration({
           boardId,
@@ -1088,9 +2586,20 @@ export function App() {
           kind,
           prompt,
           aspect,
+          resolution,
           durationSec,
           refTexts,
           refImages,
+          audioOpts:
+            kind === "video"
+              ? (fresh.audioOpts ?? ["dialogue", "ambient"])
+              : null,
+          genMode: fresh.genMode ?? "normal",
+          refVideos,
+          refAudios,
+          // null = Muse built-in (the default); a saved external
+          // platform config id routes the job to that platform.
+          providerId: fresh.providerId ?? null,
         });
         applyJob(job);
         if (job.status === "failed") {
@@ -1111,6 +2620,7 @@ export function App() {
         );
         scheduleSave();
       }
+      genInFlightRef.current.delete(node.id);
     },
     [applyJob, scheduleSave],
   );
@@ -1155,7 +2665,15 @@ export function App() {
 
   // Poll pending jobs (video generation finishes asynchronously).
   const pendingJobIds = jobs
-    .filter((j) => j.status === "queued" || j.status === "generating")
+    .filter(
+      (j) =>
+        (j.status === "queued" || j.status === "generating") &&
+        // 短剧 production jobs share this board but have no canvas
+        // node; the production dialog polls them itself. Polling
+        // them here too doubled requests and triggered warehouse
+        // refetches + board saves under the dialog.
+        !j.nodeId.startsWith("drama-"),
+    )
     .map((j) => j.id)
     .sort()
     .join(",");
@@ -1188,22 +2706,35 @@ export function App() {
   const uploadFiles = useCallback(
     async (files: File[], worldPoint?: { x: number; y: number }) => {
       const media = files.filter(
-        (f) => f.type.startsWith("image/") || f.type.startsWith("video/"),
+        (f) =>
+          f.type.startsWith("image/") ||
+          f.type.startsWith("video/") ||
+          f.type.startsWith("audio/"),
       );
-      if (!media.length) return;
+      if (!media.length) return [];
       const created: CanvasNode[] = [];
       let z = nextZ();
       let i = 0;
       for (const f of media) {
         const isVideo = f.type.startsWith("video/");
+        const isAudio = f.type.startsWith("audio/");
         try {
-          const { dataBase64, mimeType } = await fileToBase64(f);
+          // Videos land as MP4 (合成导出 / 片段截取 / 预演 / 用户上传
+          // 的 WebM·MOV 都在服务端转码），分片流式上传，手机不整段
+          // 驻内存；图片/音频走原来的整文件上传。
           const res = isVideo
-            ? await api.uploadVideo({ dataBase64, mimeType })
-            : await api.uploadImage({ dataBase64, mimeType });
+            ? await uploadVideoAsMp4(f, (label) => setNotice(label))
+            : await (async () => {
+                const { dataBase64, mimeType } = await fileToBase64(f);
+                return isAudio
+                  ? api.uploadAudio({ dataBase64, mimeType })
+                  : api.uploadImage({ dataBase64, mimeType });
+              })();
           const dims = await new Promise<{ w: number; h: number }>(
             (resolve) => {
-              if (isVideo) {
+              if (isAudio) {
+                resolve({ w: 320, h: 120 });
+              } else if (isVideo) {
                 const v = document.createElement("video");
                 v.preload = "metadata";
                 v.onloadedmetadata = () =>
@@ -1242,14 +2773,14 @@ export function App() {
           const base = worldPoint ?? centerWorld();
           created.push({
             id: uid(),
-            type: isVideo ? "video" : "image",
+            type: isAudio ? "audio" : isVideo ? "video" : "image",
             x: base.x - nodeW / 2 + i * 28,
             y: base.y - nodeH / 2 + i * 28,
             w: nodeW,
             h: nodeH,
             rotation: 0,
             z: z++,
-            text: null,
+            text: isAudio ? f.name.replace(/\.[^.]+$/, "") : null,
             blobKey: res.blobKey,
             color: null,
           });
@@ -1258,9 +2789,11 @@ export function App() {
           setNotice(
             err instanceof Error
               ? err.message
-              : isVideo
-                ? "视频上传失败"
-                : "图片上传失败",
+              : isAudio
+                ? "音频上传失败"
+                : isVideo
+                  ? "视频上传失败"
+                  : "图片上传失败",
           );
         }
         i++;
@@ -1269,8 +2802,144 @@ export function App() {
         commitNodes([...nodesRef.current, ...created]);
         setSelection(created.map((c) => c.id));
       }
+      return created;
     },
     [centerWorld, commitNodes, nextZ],
+  );
+
+  // Place already-stored media (生成台 result / 素材库 entry / Flow
+  // link import) on the canvas without re-uploading its bytes.
+  const placeImportedMedia = useCallback(
+    async (media: {
+      blobKey: string;
+      url: string;
+      kind: "image" | "video";
+    }) => {
+      const dims = await new Promise<{ w: number; h: number }>((resolve) => {
+        if (media.kind === "video") {
+          const v = document.createElement("video");
+          v.preload = "metadata";
+          v.onloadedmetadata = () =>
+            resolve({ w: v.videoWidth || 320, h: v.videoHeight || 180 });
+          v.onerror = () => resolve({ w: 320, h: 180 });
+          v.src = media.url;
+        } else {
+          const img = new Image();
+          img.onload = () =>
+            resolve({ w: img.naturalWidth, h: img.naturalHeight });
+          img.onerror = () => resolve({ w: 320, h: 240 });
+          img.src = media.url;
+        }
+      });
+      let { w, h } = fitToLongEdge(dims, typicalLongEdge(nodesRef.current));
+      if (w < 40 || h < 30) {
+        const up = Math.max(40 / w, 30 / h);
+        w *= up;
+        h *= up;
+      }
+      const nodeW = Math.round(w);
+      const nodeH = Math.round(h);
+      const c = centerWorld();
+      const jitter = (nodesRef.current.length % 5) * 14;
+      const node: CanvasNode = {
+        id: uid(),
+        type: media.kind,
+        x: c.x - nodeW / 2 + jitter,
+        y: c.y - nodeH / 2 + jitter,
+        w: nodeW,
+        h: nodeH,
+        rotation: 0,
+        z: nextZ(),
+        text: null,
+        blobKey: media.blobKey,
+        color: null,
+      };
+      setImageUrls((prev) => ({ ...prev, [media.blobKey]: media.url }));
+      commitNodes([...nodesRef.current, node]);
+      setSelection([node.id]);
+      setNotice("已放到画布上，关掉面板就能看到，可连线继续生成。");
+    },
+    [centerWorld, commitNodes, nextZ],
+  );
+
+  // ---- 视频节点工具 / 合成导出 ----------------------------------------------
+  // Client-side media surgery on a selected video node （抽帧 / 逐帧拉片 /
+  // 片段截取 / 音视频分离） and sequential concat of selected videos.
+  // Results land back on the canvas through the normal upload path.
+  const runVideoTool = useCallback(
+    async (
+      label: string,
+      work: () => Promise<File[]>,
+      doneNotice: string,
+      afterUpload?: (created: CanvasNode[]) => void,
+    ) => {
+      if (videoToolBusy) return;
+      setVideoToolBusy(label);
+      setNotice(`${label}中…`);
+      try {
+        const files = await work();
+        const created = files.length ? await uploadFiles(files) : [];
+        setNotice(doneNotice);
+        afterUpload?.(created);
+      } catch (err) {
+        setNotice(
+          `${label}失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      } finally {
+        setVideoToolBusy(null);
+      }
+    },
+    [uploadFiles, videoToolBusy],
+  );
+
+  const useSkill = useCallback(
+    (skill: Skill) => {
+      setSkillOpen(false);
+      setHomeOpen(false);
+      const c = centerWorld();
+      const { w, h } = sizeForAspect("16:9");
+      const imageNode: CanvasNode = {
+        id: uid(),
+        type: "gen",
+        x: c.x - w - 40,
+        y: c.y - h / 2,
+        w,
+        h,
+        rotation: 0,
+        z: nextZ(),
+        text: `关键帧画面：${skill.prompt}`,
+        blobKey: null,
+        color: null,
+        genKind: "image",
+        aspect: "16:9",
+        durationSec: 5,
+        resolution: "high",
+        genStatus: "idle",
+        jobId: null,
+        genError: null,
+        providerId: null,
+      };
+      const videoNode: CanvasNode = {
+        ...imageNode,
+        id: uid(),
+        x: c.x + 40,
+        z: imageNode.z + 1,
+        text: skill.prompt,
+        genKind: "video",
+        resolution: "standard",
+      };
+      pushHistory();
+      setNodes([...nodesRef.current, imageNode, videoNode]);
+      setEdges([
+        ...edgesRef.current,
+        { id: uid(), fromId: imageNode.id, toId: videoNode.id },
+      ]);
+      setSelection([imageNode.id]);
+      setSelectedEdgeId(null);
+      scheduleSave();
+      setNotice(`Skill「${skill.name}」已摆好关键帧 → 视频节点，改提示词后逐个生成`);
+    },
+    [centerWorld, nextZ, pushHistory, scheduleSave],
   );
 
   // ---- asset library （素材库） --------------------------------------------------
@@ -1403,6 +3072,18 @@ export function App() {
     [centerWorld, nextZ, pushHistory, scheduleSave],
   );
 
+  // Next 「人物 N」 placeholder name. The full assets list is gated
+  // off unless the library/stage is open, so count on demand
+  // instead of reading a query that may not have loaded.
+  const nextMineName = useCallback(async () => {
+    try {
+      const { assets } = await api.listAssets({ collection: "mine" });
+      return `人物 ${assets.length + 1}`;
+    } catch {
+      return `人物 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+    }
+  }, []);
+
   // Upload new character pictures into the library. The name starts as
   // the file's name (or a 人物 N placeholder) and stays renameable in
   // the panel, so adding a character is one file pick, no form.
@@ -1414,13 +3095,11 @@ export function App() {
       try {
         for (const f of images) {
           const base = f.name.replace(/\.[^.]+$/, "").trim();
-          const name =
-            base ||
-            `人物 ${(assetsQuery.data?.assets.filter((a) => a.collection === "mine").length ?? 0) + 1}`;
+          const name = base || (await nextMineName());
           const { dataBase64, mimeType } = await fileToBase64(f);
           await api.addAsset({ name, dataBase64, mimeType });
         }
-        void assetsQuery.refetch();
+        void queryClient.invalidateQueries({ queryKey: ["assets"] });
         setNotice("已加入素材库");
       } catch (err) {
         setNotice(err instanceof Error ? err.message : "加入素材库失败");
@@ -1428,7 +3107,7 @@ export function App() {
         setAddingAsset(false);
       }
     },
-    [addingAsset, assetsQuery],
+    [addingAsset, nextMineName, queryClient],
   );
 
   // Save a picture already on the canvas (an upload, or a generated
@@ -1446,41 +3125,76 @@ export function App() {
             : "image/jpeg";
       try {
         await api.addAsset({
-          name: `人物 ${(assetsQuery.data?.assets.filter((a) => a.collection === "mine").length ?? 0) + 1}`,
+          name: await nextMineName(),
           blobKey: key,
           mimeType,
         });
-        void assetsQuery.refetch();
+        void queryClient.invalidateQueries({ queryKey: ["assets"] });
         setNotice("已存入素材库，在素材库里点名字旁的铅笔可以改名");
       } catch (err) {
         setNotice(err instanceof Error ? err.message : "存入素材库失败");
       }
     },
-    [assetsQuery],
+    [nextMineName, queryClient],
   );
+
+  // Download the media a node holds (an upload, or a generation
+  // result) to the device, through the unified download manager:
+  // immediate 准备中 feedback, save-location picker where the
+  // environment allows it, transcode shown separately from the
+  // download progress, and a persistent record in the 下载中心.
+  // Videos always save as MP4 (WebM/MOV transcodes on the server).
+  const downloadNode = useCallback((node: CanvasNode) => {
+    if (!node.blobKey) return;
+    const isVideo =
+      node.type === "video" ||
+      (node.type === "gen" && (node.genKind ?? "image") === "video");
+    const isAudio = node.type === "audio";
+    const base =
+      node.type === "gen"
+        ? isVideo
+          ? "生成视频"
+          : "生成图片"
+        : isVideo
+          ? "视频"
+          : isAudio
+            ? "音频"
+            : "图片";
+    void startDownload({
+      fileName: isVideo
+        ? `${base}-${node.id.slice(0, 8)}.mp4`
+        : `${base}-${node.id.slice(0, 8)}.${extFromKey(node.blobKey, isAudio ? "mp3" : "jpg")}`,
+      kind: isVideo ? "video" : isAudio ? "audio" : "image",
+      blobKey: node.blobKey,
+      url: imageUrlsRef.current[node.blobKey] ?? null,
+      convertToMp4: isVideo,
+    }).catch(() => {
+      // The download toast/center carries status, reason and retry.
+    });
+  }, []);
 
   const renameAsset = useCallback(
     async (assetId: number, name: string) => {
       try {
         await api.renameAsset({ assetId, name });
-        void assetsQuery.refetch();
+        void queryClient.invalidateQueries({ queryKey: ["assets"] });
       } catch (err) {
         setNotice(err instanceof Error ? err.message : "改名失败");
       }
     },
-    [assetsQuery],
+    [queryClient],
   );
 
   const deleteAsset = useCallback(
     async (assetId: number) => {
       try {
         await api.deleteAsset({ assetId });
-        void assetsQuery.refetch();
+        void queryClient.invalidateQueries({ queryKey: ["assets"] });
       } catch (err) {
         setNotice(err instanceof Error ? err.message : "删除失败");
       }
     },
-    [assetsQuery],
+    [queryClient],
   );
 
   // ---- view operations ---------------------------------------------------------
@@ -1768,6 +3482,7 @@ export function App() {
     }
     const g = gestureRef.current;
     if (!g) return;
+    setGesturingBoth(true);
     const vp = viewportRef.current;
 
     switch (g.kind) {
@@ -1790,7 +3505,7 @@ export function App() {
         const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
         const dist = Math.max(10, Math.hypot(a.x - b.x, a.y - b.y));
         const zoom = clamp(g.startZoom * (dist / g.startDist), MIN_ZOOM, MAX_ZOOM);
-        setViewportBoth({
+        scheduleViewport({
           x: mid.x - g.worldPt.x * zoom,
           y: mid.y - g.worldPt.y * zoom,
           zoom,
@@ -1798,7 +3513,7 @@ export function App() {
         return;
       }
       case "pan": {
-        setViewportBoth({
+        scheduleViewport({
           ...g.startVp,
           x: g.startVp.x + (local.x - g.startSX),
           y: g.startVp.y + (local.y - g.startSY),
@@ -1857,6 +3572,7 @@ export function App() {
   };
 
   const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    setGesturingBoth(false);
     pointersRef.current.delete(e.pointerId);
     const g = gestureRef.current;
     if (!g) return;
@@ -1990,17 +3706,23 @@ export function App() {
         const zoom = clamp(vp.zoom * factor, MIN_ZOOM, MAX_ZOOM);
         const wx = (sx - vp.x) / vp.zoom;
         const wy = (sy - vp.y) / vp.zoom;
-        setViewportBoth({ x: sx - wx * zoom, y: sy - wy * zoom, zoom });
+        scheduleViewport({ x: sx - wx * zoom, y: sy - wy * zoom, zoom });
       } else {
         const dx = e.shiftKey ? e.deltaY : e.deltaX;
         const dy = e.shiftKey ? 0 : e.deltaY;
-        setViewportBoth({ ...vp, x: vp.x - dx, y: vp.y - dy });
+        scheduleViewport({ ...vp, x: vp.x - dx, y: vp.y - dy });
       }
+      setGesturingBoth(true);
+      window.clearTimeout(wheelIdleRef.current);
+      wheelIdleRef.current = window.setTimeout(
+        () => setGesturingBoth(false),
+        160,
+      );
       scheduleSaveRef.current();
     };
     el.addEventListener("wheel", handler, { passive: false });
     return () => el.removeEventListener("wheel", handler);
-  }, [boardQuery.isPending, setViewportBoth]);
+  }, [boardQuery.isPending, scheduleViewport, setGesturingBoth]);
 
   // ---- keyboard ---------------------------------------------------------------------
   useEffect(() => {
@@ -2084,6 +3806,9 @@ export function App() {
   // ---- paste images ------------------------------------------------------------------
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
+      // While the 云端 Flow panel is open it owns paste (成品同步素材库);
+      // uploading here too would double-place behind the panel.
+      if (browserOpenRef.current) return;
       const t = e.target as HTMLElement;
       if (t.tagName === "TEXTAREA" || t.tagName === "INPUT") {
         return;
@@ -2121,6 +3846,43 @@ export function App() {
   }
 
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const selectionSet = new Set(selection);
+  const providerById = new Map(
+    (providersQuery.data?.providers ?? [])
+      .filter((p) => p.config)
+      .map((p) => [p.config?.id, p] as const),
+  );
+  const jobById = new Map(jobs.map((j) => [j.id, j]));
+  // The home screen and the drama sheet are opaque overlays: while
+  // either covers the canvas (or the stage is open), unmount the
+  // node layer + edges instead of decoding media and animating
+  // edge particles underneath. Canvas state lives here, so nodes
+  // return exactly as they were.
+  const canvasCovered = homeOpen || dramaOpen || !!stageSession;
+  // Viewport culling: only mount nodes intersecting the screen
+  // (plus a generous margin so a pan doesn't pop media in late).
+  // Off-screen image/video nodes were the memory + decode load on
+  // a full board; selected / connecting nodes always stay mounted.
+  const cullMargin = 600;
+  const visibleNodes =
+    size.w > 0 && size.h > 0
+      ? nodes.filter((n) => {
+          if (selectionSet.has(n.id) || connectDrag?.fromId === n.id) {
+            return true;
+          }
+          const b = nodeAabb(n);
+          const x0 = b.minX * viewport.zoom + viewport.x;
+          const x1 = b.maxX * viewport.zoom + viewport.x;
+          const y0 = b.minY * viewport.zoom + viewport.y;
+          const y1 = b.maxY * viewport.zoom + viewport.y;
+          return (
+            x1 >= -cullMargin &&
+            x0 <= size.w + cullMargin &&
+            y1 >= -cullMargin &&
+            y0 <= size.h + cullMargin
+          );
+        })
+      : nodes;
   const toScreen = (p: { x: number; y: number }) => ({
     x: p.x * viewport.zoom + viewport.x,
     y: p.y * viewport.zoom + viewport.y,
@@ -2140,6 +3902,10 @@ export function App() {
   const singleImageNode =
     selection.length === 1
       ? nodes.find((n) => n.id === selection[0] && n.type === "image")
+      : undefined;
+  const singleStageNode =
+    selection.length === 1
+      ? nodes.find((n) => n.id === selection[0] && n.type === "stage")
       : undefined;
   const genNodes = nodes.filter((n) => n.type === "gen");
   const linkTarget =
@@ -2168,6 +3934,43 @@ export function App() {
               (n.type === "gen" && (n.genKind ?? "image") === "image")),
         )
       : undefined;
+  // A single selected node holding media (an uploaded picture/video
+  // or a finished generation result) can be downloaded straight from
+  // the selection bar; a selected gen node gets the same action in
+  // its panel header instead (the bar hides while that panel is up).
+  const downloadableNode =
+    selection.length === 1
+      ? nodes.find(
+          (n) =>
+            n.id === selection[0] &&
+            !!n.blobKey &&
+            (n.type === "image" ||
+              n.type === "video" ||
+              n.type === "audio" ||
+              n.type === "gen"),
+        )
+      : undefined;
+  const singleVideoNode =
+    selection.length === 1
+      ? nodes.find(
+          (n) =>
+            n.id === selection[0] &&
+            !!n.blobKey &&
+            (n.type === "video" ||
+              (n.type === "gen" && (n.genKind ?? "image") === "video")),
+        )
+      : undefined;
+  const singleTextNode =
+    selection.length === 1
+      ? nodes.find((n) => n.id === selection[0] && n.type === "text")
+      : undefined;
+  const selectedVideoNodes = nodes.filter(
+    (n) =>
+      selection.includes(n.id) &&
+      !!n.blobKey &&
+      (n.type === "video" ||
+        (n.type === "gen" && (n.genKind ?? "image") === "video")),
+  );
   const selectedEdge = selectedEdgeId
     ? edges.find((e) => e.id === selectedEdgeId)
     : undefined;
@@ -2177,7 +3980,7 @@ export function App() {
   return (
     <div
       data-theme={theme}
-      className="fixed inset-0 overflow-hidden bg-[var(--bg)] text-[var(--text)]"
+      className={`fixed inset-0 overflow-hidden bg-[var(--bg)] text-[var(--text)]${gesturing ? " canvas-gesturing" : ""}${dramaOpen ? " drama-open" : ""}`}
       onPointerDownCapture={(e) => {
         lastPointerRef.current = {
           x: e.clientX,
@@ -2216,25 +4019,49 @@ export function App() {
             transformOrigin: "0 0",
           }}
         >
-          {nodes.map((n) => (
+          {/* While an opaque overlay covers the canvas (home /
+              drama / 3D stage), unmount canvas media nodes: dozens
+              of decoded images/videos sitting underneath starved
+              the WebView of memory and kept animating unseen. */}
+          {!canvasCovered &&
+            visibleNodes.map((n) => (
             <NodeView
               key={n.id}
               node={n}
               imageUrl={n.blobKey ? imageUrls[n.blobKey] : undefined}
-              selected={selection.includes(n.id)}
+              selected={selectionSet.has(n.id)}
               singleSelected={selection.length === 1 && selection[0] === n.id}
               handMode={handMode}
               zoom={viewport.zoom}
-              showPorts={selection.includes(n.id) || !!connectDrag}
+              showPorts={selectionSet.has(n.id) || !!connectDrag}
               onResizeStep={resizeNodeStep}
               onRetryGen={retryGen}
+              onOpenStage={openStageNode}
               onMediaSize={handleMediaSize}
+              engineName={
+                n.type === "gen" && n.providerId != null
+                  ? (providerById.get(n.providerId)?.config?.name ??
+                    "外接平台")
+                  : null
+              }
+              engineLogo={
+                n.type === "gen" && n.providerId != null
+                  ? logoForProvider(providerById.get(n.providerId))
+                  : undefined
+              }
+              progressNote={
+                n.jobId
+                  ? (jobById.get(n.jobId)?.progressNote ?? null)
+                  : null
+              }
             />
           ))}
         </div>
 
         {/* edges (screen space) */}
+        {!canvasCovered && (
         <svg
+          ref={edgesSvgRef}
           aria-hidden
           className="pointer-events-none absolute inset-0 z-[6] h-full w-full"
         >
@@ -2257,6 +4084,19 @@ export function App() {
             if (!from || !to) return null;
             const a = toScreen(nodeOutPort(from));
             const b = toScreen(nodeInPort(to));
+            // Cull edges whose whole bbox is off-screen (selected
+            // edge always renders); each live edge carries SMIL
+            // particles that repaint every frame.
+            if (
+              edge.id !== selectedEdgeId &&
+              size.w > 0 &&
+              (Math.max(a.x, b.x) < -240 ||
+                Math.min(a.x, b.x) > size.w + 240 ||
+                Math.max(a.y, b.y) < -240 ||
+                Math.min(a.y, b.y) > size.h + 240)
+            ) {
+              return null;
+            }
             const d = edgePath(a, b);
             const sel = edge.id === selectedEdgeId;
             return (
@@ -2281,6 +4121,43 @@ export function App() {
                   markerEnd="url(#edge-arrow)"
                   className="pointer-events-none"
                 />
+                {/* Current flow （电流特效）: a dashed blue underlay whose
+                    dash offset animates in CSS (keeps flowing while the
+                    canvas pans/zooms), plus small blue particles that
+                    drift slowly inside the line from the source node to
+                    the target node.
+                    animateMotion takes the same `d`, so the particles
+                    always track the live curve; the staggered negative
+                    begins spread them along the wire and keep their
+                    phase when `d` changes mid-drag. */}
+                <path
+                  d={d}
+                  fill="none"
+                  stroke="var(--edge-flow)"
+                  strokeOpacity={sel ? 0.6 : 0.35}
+                  strokeWidth={sel ? 2.6 : 1.8}
+                  strokeDasharray="1.5 10.5"
+                  className="edge-current pointer-events-none"
+                />
+                {/* Two particles per wire (was three halo+core
+                    pairs = 6 SMIL animations per edge repainting
+                    every frame, even idle). */}
+                {[0, 1].map((i) => (
+                  <circle
+                    key={i}
+                    r={sel ? 1.9 : 1.6}
+                    fill="var(--edge-flow)"
+                    opacity={0.85}
+                    className="pointer-events-none"
+                  >
+                    <animateMotion
+                      dur="7s"
+                      begin={`${(-i * 3.5).toFixed(2)}s`}
+                      repeatCount="indefinite"
+                      path={d}
+                    />
+                  </circle>
+                ))}
               </g>
             );
           })}
@@ -2311,15 +4188,19 @@ export function App() {
               );
             })()}
         </svg>
+        )}
 
         {nodes.length === 0 && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-8">
+          <Rise
+            delay={0.25}
+            className="pointer-events-none absolute inset-0 flex items-center justify-center px-8"
+          >
             <p className="max-w-xs text-center text-sm leading-relaxed text-[var(--dim)]">
-              把图片、视频拖进来，或用下方「生图 / 生视频」写提示词让 Muse 生成。
+              把图片、视频拖进来，或用下方「生图 / 生视频」写提示词让 Muse 生成；「3D预演台」写一句提示词，模型现场拆分镜、搭白模场景排走位和运镜。
               <br />
-              选中节点后从两侧圆点拖出连线，把图片连到生成节点作参考。
+              选中节点后从两侧圆点拖出连线，把图片连到生成节点作参考。左上角「模型 API」可外接其他平台的模型。
             </p>
-          </div>
+          </Rise>
         )}
 
         {marquee && (
@@ -2336,7 +4217,8 @@ export function App() {
       </div>
 
       {/* top-left: board name + save status + board switcher + library + warehouse */}
-      <div
+      <Rise
+        y={-14}
         className="absolute left-3 z-20 flex max-w-[calc(100vw-24px)] flex-wrap items-start gap-2"
         style={{ top: "max(12px, env(safe-area-inset-top))" }}
       >
@@ -2402,13 +4284,22 @@ export function App() {
 
         <button
           type="button"
+          aria-label="回到首页"
+          onClick={() => setHomeOpen(true)}
+          className="glass flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-sm font-medium text-[var(--text)]"
+        >
+          <span className="flex h-8 items-center gap-1.5">首页</span>
+        </button>
+
+        <button
+          type="button"
           aria-label="素材库"
           aria-expanded={libraryOpen}
           onClick={(e) => {
             if (!libraryOpen) spawnPopFrom(e.currentTarget, "library");
             setLibraryOpen((v) => !v);
             setWarehouseOpen(false);
-            setGithubOpen(false);
+            setProvidersOpen(false);
           }}
           className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-sm font-medium ${
             libraryOpen
@@ -2430,7 +4321,7 @@ export function App() {
               spawnPopFrom(e.currentTarget, "warehouse");
             setWarehouseOpen((v) => !v);
             setLibraryOpen(false);
-            setGithubOpen(false);
+            setProvidersOpen(false);
           }}
           className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-sm font-medium ${
             warehouseOpen
@@ -2440,6 +4331,45 @@ export function App() {
         >
           <span className="flex h-8 items-center gap-1.5">
             <Warehouse size={17} /> 仓库
+          </span>
+        </button>
+
+        <DownloadCenterButton />
+
+        <button
+          type="button"
+          aria-label="模型 API"
+          aria-expanded={providersOpen}
+          onClick={() => {
+            setProvidersOpen((v) => !v);
+            setLibraryOpen(false);
+            setWarehouseOpen(false);
+          }}
+          className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-sm font-medium ${
+            providersOpen
+              ? "border border-transparent bg-[var(--accent)] text-[var(--on-accent)] shadow-[0_12px_32px_var(--panel-shadow)]"
+              : "glass text-[var(--text)]"
+          }`}
+        >
+          <span className="flex h-8 items-center gap-1.5">
+            <KeyRound size={17} /> 模型 API
+          </span>
+        </button>
+
+        <button
+          type="button"
+          aria-label="云端 Flow"
+          aria-expanded={browserOpen}
+          title="云端浏览器打开 Flow 发指令操作、成品同步素材库，或在生成台面板内直接生成"
+          onClick={openBrowser}
+          className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-sm font-medium ${
+            browserOpen
+              ? "border border-transparent bg-[var(--accent)] text-[var(--on-accent)] shadow-[0_12px_32px_var(--panel-shadow)]"
+              : "glass text-[var(--text)]"
+          }`}
+        >
+          <span className="flex h-8 items-center gap-1.5">
+            <Globe size={17} /> 云端 Flow
           </span>
         </button>
 
@@ -2471,27 +4401,6 @@ export function App() {
                 <Moon size={17} /> 黑色
               </>
             )}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          aria-label="开源到 GitHub"
-          aria-expanded={githubOpen}
-          onClick={(e) => {
-            if (!githubOpen) spawnPopFrom(e.currentTarget, "github");
-            setGithubOpen((v) => !v);
-            setLibraryOpen(false);
-            setWarehouseOpen(false);
-          }}
-          className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-sm font-medium ${
-            githubOpen
-              ? "border border-transparent bg-[var(--accent)] text-[var(--accent-ink)] shadow-[0_12px_32px_var(--panel-shadow)]"
-              : "glass text-[var(--text)]"
-          }`}
-        >
-          <span className="flex h-8 items-center gap-1.5">
-            <FolderGit2 size={17} /> 开源
           </span>
         </button>
 
@@ -2688,13 +4597,15 @@ export function App() {
             </div>
           </>
         )}
-      </div>
+      </Rise>
 
       {/* top-right: view controls. On narrow screens the top-left row
           wraps to two rows (name + library, then warehouse + theme),
           so the pill drops below both rows; from 560px up the header
           fits on one row and the pill returns to the top-right. */}
-      <div
+      <Rise
+        y={-14}
+        delay={0.07}
         className="absolute right-3 z-20 top-[calc(max(12px,env(safe-area-inset-top))_+_116px)] min-[560px]:top-[max(12px,env(safe-area-inset-top))]"
       >
         <div className="flex items-center gap-0.5 glass rounded-xl p-1">
@@ -2728,7 +4639,7 @@ export function App() {
             <Plus size={16} />
           </ToolBtn>
         </div>
-      </div>
+      </Rise>
 
       {/* generation panel for a single selected gen node */}
       {singleGenNode && (
@@ -2746,21 +4657,26 @@ export function App() {
             (n) =>
               n.id !== singleGenNode.id &&
               ((n.type === "image" && !!n.blobKey) ||
-                (n.type === "gen" &&
-                  (n.genKind ?? "image") === "image" &&
-                  !!n.blobKey)) &&
+                (n.type === "stage" && !!n.blobKey) ||
+                (n.type === "video" && !!n.blobKey) ||
+                (n.type === "audio" && !!n.blobKey) ||
+                (n.type === "gen" && !!n.blobKey)) &&
               !edges.some(
                 (e) => e.fromId === n.id && e.toId === singleGenNode.id,
               ),
           )}
+          providers={providersQuery.data?.providers ?? []}
+          onOpenProviders={() => setProvidersOpen(true)}
           onAddRef={(fromId) => addEdge(fromId, singleGenNode.id)}
           onPatch={patchGenNode}
           onPromptChange={handleTextChange}
           onRemoveRef={(edgeId) => deleteEdge(edgeId)}
           pos={genPanelPos}
           onPosChange={setGenPanelPos}
+          onDeriveVideo={(mode) => deriveVideoNode(singleGenNode, mode)}
           onGenerate={() => void startGeneration(singleGenNode)}
           onCancel={() => void cancelGen(singleGenNode)}
+          onDownload={() => downloadNode(singleGenNode)}
           onDuplicate={duplicateSelected}
           onDelete={deleteSelected}
         />
@@ -2774,7 +4690,7 @@ export function App() {
             bottom: "calc(max(12px, env(safe-area-inset-bottom)) + 62px)",
           }}
         >
-          <div className="flex items-center gap-1 glass rounded-xl px-2 py-1.5">
+          <Rise y={12} className="flex items-center gap-1 glass rounded-xl px-2 py-1.5">
             <span className="px-1 text-xs text-[var(--dim)]">已选连线</span>
             <ToolBtn
               label="删除连线"
@@ -2783,7 +4699,37 @@ export function App() {
             >
               <Trash2 size={16} />
             </ToolBtn>
-          </div>
+          </Rise>
+        </div>
+      )}
+
+      {/* text node editor */}
+      {!singleGenNode && singleTextNode && (
+        <div
+          className="absolute inset-x-0 z-20 flex justify-center px-3"
+          style={{
+            bottom: "calc(max(12px, env(safe-area-inset-bottom)) + 124px)",
+          }}
+        >
+          <Rise y={12} className="glass w-full max-w-xl rounded-2xl p-3">
+            <label
+              htmlFor="text-node-editor"
+              className="mb-1.5 block text-xs font-semibold text-[var(--dim)]"
+            >
+              文本节点（连到生成节点作提示词参考）
+            </label>
+            <textarea
+              id="text-node-editor"
+              aria-label="编辑文本节点"
+              value={singleTextNode.text ?? ""}
+              rows={4}
+              onChange={(e) =>
+                handleTextChange(singleTextNode.id, e.target.value)
+              }
+              placeholder="写大纲、台词、说明…"
+              className="w-full resize-y rounded-lg bg-[var(--input-bg)] px-3 py-2 text-sm leading-relaxed text-[var(--text)] outline-none ring-1 ring-[var(--input-border)] placeholder:text-[var(--dim)]"
+            />
+          </Rise>
         </div>
       )}
 
@@ -2795,7 +4741,7 @@ export function App() {
             bottom: "calc(max(12px, env(safe-area-inset-bottom)) + 62px)",
           }}
         >
-          <div className="flex max-w-full flex-wrap items-center justify-center gap-1 glass rounded-xl px-2 py-1.5">
+          <Rise y={12} className="flex max-w-full flex-wrap items-center justify-center gap-1 glass rounded-xl px-2 py-1.5">
             <span className="px-1 text-xs text-[var(--dim)]">
               已选 {selection.length} 个
             </span>
@@ -2814,6 +4760,17 @@ export function App() {
                 {linkExists ? "已作参考 · 去生成" : "连到生成节点"}
               </button>
             )}
+            {singleStageNode && (
+              <button
+                type="button"
+                aria-label="打开预演台编辑走位和运镜"
+                onClick={() => openStageNode(singleStageNode.id)}
+                className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-sm font-semibold text-[var(--on-accent)]"
+              >
+                <Boxes size={15} />
+                打开预演台
+              </button>
+            )}
             {saveableNode && (
               <button
                 type="button"
@@ -2823,6 +4780,138 @@ export function App() {
               >
                 <LibraryBig size={15} />
                 存入素材库
+              </button>
+            )}
+            {downloadableNode && (
+              <button
+                type="button"
+                aria-label={`下载这个${
+                  downloadableNode.type === "video" ||
+                  (downloadableNode.type === "gen" &&
+                    (downloadableNode.genKind ?? "image") === "video")
+                    ? "视频"
+                    : downloadableNode.type === "audio"
+                      ? "音频"
+                      : "图片"
+                }到本机`}
+                onClick={() => downloadNode(downloadableNode)}
+                className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--glass-fill)] px-3 text-sm font-medium text-[var(--text)] hover:bg-[var(--glass-fill-hover)]"
+              >
+                <Download size={15} />
+                下载
+              </button>
+            )}
+            {singleVideoNode?.blobKey && (
+              <>
+                <button
+                  type="button"
+                  aria-label="抽取一帧为图片节点"
+                  disabled={!!videoToolBusy}
+                  onClick={() => {
+                    const url = imageUrls[singleVideoNode.blobKey ?? ""];
+                    if (!url) return;
+                    void runVideoTool(
+                      "抽帧",
+                      async () => [await extractFrame(url)],
+                      "已抽一帧放到画布，可连到生成节点作参考",
+                    );
+                  }}
+                  className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--glass-fill)] px-3 text-sm font-medium text-[var(--text)] hover:bg-[var(--glass-fill-hover)] disabled:opacity-50"
+                >
+                  抽帧
+                </button>
+                <button
+                  type="button"
+                  aria-label="逐帧拉片抽取六帧"
+                  disabled={!!videoToolBusy}
+                  onClick={() => {
+                    const url = imageUrls[singleVideoNode.blobKey ?? ""];
+                    if (!url) return;
+                    void runVideoTool(
+                      "逐帧拉片",
+                      () => extractFrames(url, 6),
+                      "已抽 6 帧放到画布，可逐帧看构图/连作参考",
+                    );
+                  }}
+                  className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--glass-fill)] px-3 text-sm font-medium text-[var(--text)] hover:bg-[var(--glass-fill-hover)] disabled:opacity-50"
+                >
+                  拉片
+                </button>
+                <button
+                  type="button"
+                  aria-label="截取前五秒片段"
+                  disabled={!!videoToolBusy}
+                  onClick={() => {
+                    const url = imageUrls[singleVideoNode.blobKey ?? ""];
+                    if (!url) return;
+                    void runVideoTool(
+                      "片段截取",
+                      async () => [
+                        await trimVideo(url, 0, 5, (label) =>
+                          setNotice(`片段截取${label}`),
+                        ),
+                      ],
+                      "已截取前 5 秒放到画布（MP4）",
+                    );
+                  }}
+                  className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--glass-fill)] px-3 text-sm font-medium text-[var(--text)] hover:bg-[var(--glass-fill-hover)] disabled:opacity-50"
+                >
+                  <Scissors size={15} /> 截取5秒
+                </button>
+                <button
+                  type="button"
+                  aria-label="分离音频为音频节点"
+                  disabled={!!videoToolBusy}
+                  onClick={() => {
+                    const url = imageUrls[singleVideoNode.blobKey ?? ""];
+                    if (!url) return;
+                    void runVideoTool(
+                      "音视频分离",
+                      async () => [
+                        await extractAudio(url, (label) =>
+                          setNotice(`音视频分离${label}`),
+                        ),
+                      ],
+                      "音频已分离成音频节点放到画布",
+                    );
+                  }}
+                  className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--glass-fill)] px-3 text-sm font-medium text-[var(--text)] hover:bg-[var(--glass-fill-hover)] disabled:opacity-50"
+                >
+                  <AudioLines size={15} /> 分离音频
+                </button>
+              </>
+            )}
+            {selectedVideoNodes.length >= 2 && (
+              <button
+                type="button"
+                aria-label="顺序合成选中的视频并导出"
+                disabled={!!videoToolBusy}
+                onClick={() => {
+                  const urls = selectedVideoNodes
+                    .map((n) => (n.blobKey ? imageUrls[n.blobKey] : undefined))
+                    .filter((u): u is string => !!u);
+                  void runVideoTool(
+                    "合成导出",
+                    async () => [
+                      await concatVideos(urls, (label) => setNotice(label)),
+                    ],
+                    "合成视频已放到画布（MP4），并已开始下载，进度看下载提示/下载中心",
+                    (created) => {
+                      const node = created[0];
+                      if (!node?.blobKey) return;
+                      void startDownload({
+                        fileName: `合成导出-${node.id.slice(0, 8)}.mp4`,
+                        kind: "video",
+                        blobKey: node.blobKey,
+                        url: imageUrlsRef.current[node.blobKey] ?? null,
+                        convertToMp4: true,
+                      }).catch(() => {});
+                    },
+                  );
+                }}
+                className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-sm font-semibold text-[var(--on-accent)] disabled:opacity-50"
+              >
+                合成导出（{selectedVideoNodes.length} 段）
               </button>
             )}
             <ToolBtn label="置顶" onClick={() => reorderSelected("front")}>
@@ -2837,16 +4926,18 @@ export function App() {
             <ToolBtn label="删除" danger onClick={deleteSelected}>
               <Trash2 size={16} />
             </ToolBtn>
-          </div>
+          </Rise>
         </div>
       )}
 
       {/* bottom toolbar */}
-      <div
+      <Rise
+        y={16}
+        delay={0.1}
         className="absolute inset-x-0 z-20 flex justify-center px-3"
         style={{ bottom: "max(12px, env(safe-area-inset-bottom))" }}
       >
-        <div className="flex items-center gap-1 overflow-x-auto glass rounded-2xl px-2 py-1.5">
+        <div className="scroll-slim flex items-center gap-1 overflow-x-auto glass rounded-2xl px-2 py-1.5">
           <ToolBtn
             label="选择工具 (V)"
             active={tool === "select" && !spaceDown}
@@ -2864,7 +4955,7 @@ export function App() {
           <div className="mx-0.5 h-6 w-px shrink-0 bg-[var(--divider)]" />
           <button
             type="button"
-            aria-label="上传图片或视频"
+            aria-label="上传图片、视频或音频"
             onClick={() => fileInputRef.current?.click()}
             className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-[var(--text)] hover:bg-[var(--glass-fill)]"
           >
@@ -2887,6 +4978,50 @@ export function App() {
           >
             <Clapperboard size={17} /> 生视频
           </button>
+          <button
+            type="button"
+            aria-label="打开 3D 预演台"
+            onClick={openFreshStageFromCanvas}
+            className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-[var(--text)] hover:bg-[var(--glass-fill)]"
+          >
+            <Boxes size={17} /> 3D预演台
+          </button>
+          <button
+            type="button"
+            aria-label="打开剧情短剧工作台"
+            onClick={() => {
+              setDramaSeed("");
+              setDramaView("library");
+              setDramaOpen(true);
+            }}
+            className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-[var(--text)] hover:bg-[var(--glass-fill)]"
+          >
+            <Clapperboard size={17} /> 短剧
+          </button>
+          <button
+            type="button"
+            aria-label="打开画布 Agent"
+            onClick={() => setAgentOpen(true)}
+            className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-[var(--text)] hover:bg-[var(--glass-fill)]"
+          >
+            <Bot size={17} /> Agent
+          </button>
+          <button
+            type="button"
+            aria-label="打开 Skill 广场"
+            onClick={() => setSkillOpen(true)}
+            className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-[var(--text)] hover:bg-[var(--glass-fill)]"
+          >
+            <Wand2 size={17} /> Skill
+          </button>
+          <button
+            type="button"
+            aria-label="添加文本节点"
+            onClick={addTextNode}
+            className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-[var(--text)] hover:bg-[var(--glass-fill)]"
+          >
+            <Type size={17} /> 文本
+          </button>
           <div className="mx-0.5 h-6 w-px shrink-0 bg-[var(--divider)]" />
           <ToolBtn
             label="撤销"
@@ -2903,11 +5038,13 @@ export function App() {
             <Redo2 size={17} />
           </ToolBtn>
         </div>
-      </div>
+      </Rise>
 
       {/* minimap */}
-      {showMinimap && (
-        <div
+      {showMinimap && !canvasCovered && (
+        <Rise
+          y={12}
+          delay={0.16}
           className="absolute right-3 z-10 hidden sm:block"
           style={{
             bottom: "calc(max(12px, env(safe-area-inset-bottom)) + 62px)",
@@ -2919,7 +5056,7 @@ export function App() {
             size={size}
             onJump={jumpTo}
           />
-        </div>
+        </Rise>
       )}
 
       {/* asset library panel */}
@@ -2933,9 +5070,25 @@ export function App() {
           adding={addingAsset}
           onClose={() => setLibraryOpen(false)}
           onUse={(asset) => void placeAsset(asset)}
+          onDownload={(asset) => {
+            void startDownload({
+              fileName: `${sanitizeFileName(asset.name)}.${extFromKey(asset.blobKey, "jpg")}`,
+              kind: "image",
+              blobKey: asset.blobKey,
+              url: asset.url,
+            }).catch(() => {});
+          }}
           onAddClick={() => libraryFileRef.current?.click()}
           onRename={(id, name) => void renameAsset(id, name)}
           onDelete={(id) => void deleteAsset(id)}
+          stageProjects={stageProjectsQuery.data?.projects ?? []}
+          onOpenStageProject={(project) =>
+            openStageProject(project, "canvas")
+          }
+          onImportStageProject={importStageProjectToCanvas}
+          onDeleteStageProject={(project) =>
+            void deleteStageProject(project)
+          }
         />
       )}
 
@@ -2949,21 +5102,252 @@ export function App() {
           loading={warehouseQuery.isPending}
           onClose={() => setWarehouseOpen(false)}
           onUse={(item) => void placeWarehouseItem(item)}
+          onDownload={(item) => {
+            void startDownload({
+              fileName:
+                item.kind === "video"
+                  ? `生成视频-${item.jobId.slice(-6)}.mp4`
+                  : `生成图片-${item.jobId.slice(-6)}.${extFromKey(item.blobKey, "jpg")}`,
+              kind: item.kind,
+              blobKey: item.blobKey,
+              url: item.url,
+              convertToMp4: item.kind === "video",
+            }).catch(() => {});
+          }}
         />
       )}
 
-      {/* github open-source panel */}
-      {githubOpen && (
-        <GithubPanel
-          revealOrigin={pop && pop.target === "github" ? pop : null}
-          onClose={() => setGithubOpen(false)}
+      {/* Pavo-style home screen. Unmounted while the drama studio is
+          open: the GradientASCII WebGL loop + warehouse media wall
+          sitting under the glass sheet starved the WebView and
+          crashed it mid-production. homeOpen state is kept, so
+          closing 短剧 lands back home. */}
+      {homeOpen && !dramaOpen && (
+        <Home
+          boards={boardsQuery.data?.boards ?? []}
+          currentBoardId={boardId}
+          warehouse={homeWarehouseQuery.data?.items ?? []}
+          assets={homeAssets}
+          stageProjects={stageProjectsQuery.data?.projects ?? []}
+          wallTab={homeWallTab}
+          onWallTabChange={setHomeWallTab}
+          onOpenStageProject={(project) =>
+            openStageProject(project, "home")
+          }
+          providers={providersQuery.data?.providers ?? []}
+          onEnterCanvas={() => setHomeOpen(false)}
+          onOpenBoard={(id) => {
+            void switchBoard(id);
+            setHomeOpen(false);
+          }}
+          onStageSubmit={homeStageSubmit}
+          onOpenStage={openStageFromHome}
+          onFreeSubmit={homeFreeSubmit}
+          onDramaSubmit={homeDramaSubmit}
+          dramaResume={dramaResume}
+          previousCrash={previousCrash}
+          onDismissCrash={() => {
+            clearCrashHistory();
+            setPreviousCrash(null);
+          }}
+          onResumeDrama={() => {
+            setDramaSeed("");
+            setDramaView("resume");
+            setDramaOpen(true);
+          }}
+          onOpenDramaLibrary={() => {
+            setDramaSeed("");
+            setDramaView("library");
+            setDramaOpen(true);
+          }}
+          onNewDramaGenre={() => {
+            setDramaSeed("");
+            setDramaView("new");
+            setDramaOpen(true);
+          }}
+          onOpenProviders={() => setProvidersOpen(true)}
+          onOpenBrowser={openBrowser}
+          onOpenLibrary={() => {
+            setHomeOpen(false);
+            setLibraryOpen(true);
+          }}
+          onOpenWarehouse={() => {
+            setHomeOpen(false);
+            setWarehouseOpen(true);
+          }}
+          onPlaceWarehouse={(item) => {
+            setHomeOpen(false);
+            void placeWarehouseItem(item);
+          }}
+          onPlaceAsset={(asset) => {
+            setHomeOpen(false);
+            void placeAsset(asset);
+          }}
+          onAttach={(files) => {
+            setHomeOpen(false);
+            void uploadFiles(files);
+          }}
         />
+      )}
+
+      {dramaOpen && (
+        <ErrorBoundary label="剧情短剧工作台">
+          <DramaStudio
+            key={dramaView}
+            initialSource={dramaSeed}
+            initialView={dramaView}
+            providers={providersQuery.data?.providers ?? []}
+            boardId={boardId}
+            onOpenProviders={() => setProvidersOpen(true)}
+            onClose={() => {
+              setDramaOpen(false);
+              void dramaSessionsQuery.refetch();
+            }}
+          />
+        </ErrorBoundary>
+      )}
+
+      {agentOpen && (
+        <AgentPanel
+          providers={providersQuery.data?.providers ?? []}
+          context={nodes
+            .slice(0, 30)
+            .map(
+              (n) =>
+                `- ${n.type}${n.type === "gen" ? `/${n.genKind ?? "image"}` : ""}: ${(n.text ?? "").slice(0, 80)}`,
+            )
+            .join("\n")}
+          onClose={() => setAgentOpen(false)}
+          onApply={(plan) => {
+            applyAgentPlan(plan);
+            setAgentOpen(false);
+          }}
+        />
+      )}
+
+      {skillOpen && (
+        <SkillPanel
+          onClose={() => setSkillOpen(false)}
+          onUse={useSkill}
+          hasGenSelected={!!singleGenNode}
+          onStyle={(style) => {
+            if (!singleGenNode) return;
+            const cur = (singleGenNode.text ?? "").trim();
+            handleTextChange(
+              singleGenNode.id,
+              cur ? `${cur}。风格：${style.prompt}` : `风格：${style.prompt}`,
+            );
+            setSkillOpen(false);
+            setNotice(`已把「${style.name}」风格追加到生成节点提示词`);
+          }}
+        />
+      )}
+
+      {/* external model-API platforms （模型 API) */}
+      {providersOpen && (
+        <ProvidersPanel
+          providers={providersQuery.data?.providers ?? []}
+          loading={providersQuery.isPending}
+          initialExpandedId={providersExpandId}
+          onClose={() => {
+            setProvidersOpen(false);
+            setProvidersExpandId(null);
+          }}
+          onChanged={() => void providersQuery.refetch()}
+        />
+      )}
+
+      {/* 空间内浏览器 + Google Flow: stays mounted once opened so
+          the page and the user's login session persist. */}
+      {browserMounted && (
+        <BrowserPanel
+          hidden={!browserOpen}
+          providers={providersQuery.data?.providers ?? []}
+          boardId={boardId}
+          onPlaceMedia={(media) => void placeImportedMedia(media)}
+          onClose={() => setBrowserOpen(false)}
+          onOpenGeminiConfig={() => {
+            setBrowserOpen(false);
+            setProvidersExpandId("gemini");
+            setProvidersOpen(true);
+          }}
+          onCreateGenNode={(kind) => {
+            const gemini = (providersQuery.data?.providers ?? []).find(
+              (p) => p.presetId === "gemini",
+            );
+            setBrowserOpen(false);
+            setHomeOpen(false);
+            addGenNode(kind, gemini?.config?.id ?? null);
+            setNotice(
+              gemini?.config
+                ? `已新建${kind === "image" ? "生图" : "生视频"}节点，引擎已选 ${gemini.config.name}，写提示词点生成即可`
+                : "已新建节点。还没填 Gemini Key，点左上角「模型 API」填好后在节点引擎里选它",
+            );
+          }}
+          onImportFiles={(files) => {
+            // Flow credits loop: finished media downloaded from
+            // Flow lands straight on the canvas via the normal
+            // upload path (image node / MP4 video node).
+            setBrowserOpen(false);
+            setHomeOpen(false);
+            setNotice(`正在把 ${files.length} 个成品导入画布…`);
+            void uploadFiles(files);
+          }}
+        />
+      )}
+
+      {/* 3D 预演台： its own workspace over everything — entering a
+          prompt lands here, not on the canvas. */}
+      {stageSession && (
+        <StageErrorBoundary
+          key={stageSession.key}
+          onRecover={() => {
+            const marker = readStageRecovery();
+            openStageSession({
+              projectId: stageSession.projectId,
+              nodeId: stageSession.nodeId,
+              scene: marker?.scene
+                ? parseStageScene(marker.scene)
+                : stageSession.scene,
+              description: marker?.description ?? stageSession.description,
+              providerId: marker?.providerId ?? stageSession.providerId,
+              resume: marker ?? stageSession.resume ?? null,
+              returnTo: stageSession.returnTo,
+            });
+          }}
+          onClose={() => {
+            dismissStageRecovery(
+              stageSession.resume?.jobId ??
+                readStageRecovery()?.jobId ??
+                null,
+            );
+            clearStageRecovery();
+            setStageSession(null);
+            setHomeOpen(true);
+          }}
+        >
+          <Stage3D
+            key={stageSession.key}
+            initialScene={stageSession.scene}
+            assets={assetsQuery.data?.assets ?? []}
+            providers={providersQuery.data?.providers ?? []}
+            initialDescription={stageSession.description}
+            initialProviderId={stageSession.providerId}
+            initialResume={stageSession.resume ?? null}
+            onClose={closeStage}
+            onSaveToLibrary={saveStageToLibrary}
+            onExport={(kind, scene, blobs, character) =>
+              void exportStage(kind, scene, blobs, character)
+            }
+          />
+        </StageErrorBoundary>
       )}
 
       {/* notice */}
       {notice && (
         <div
-          className="absolute inset-x-0 z-30 flex justify-center px-4"
+          key={notice}
+          className="toast-in pointer-events-none absolute inset-x-0 z-30 flex justify-center px-4"
           style={{ top: "calc(max(12px, env(safe-area-inset-top)) + 52px)" }}
         >
           <div className="flex items-center gap-2 rounded-xl border border-[var(--danger)]/50 bg-[var(--notice-bg)] px-3 py-2 text-sm text-[var(--notice-text)] shadow-xl backdrop-blur-xl">
@@ -2973,10 +5357,13 @@ export function App() {
         </div>
       )}
 
+      {/* unified download toasts + 下载中心 (above home/drama) */}
+      <DownloadOverlay />
+
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*,video/mp4,video/webm,video/quicktime"
+        accept="image/*,video/mp4,video/webm,video/quicktime,audio/*"
         multiple
         aria-label="选择要上传的图片或视频"
         className="hidden"
@@ -3003,6 +5390,22 @@ export function App() {
 
 type AssetCollection = LibraryAsset["collection"];
 
+/** File extension carried by a blob key ("….png" → "png"), else fallback. */
+function extFromKey(key: string | null | undefined, fallback: string): string {
+  const m = key?.match(/\.([a-z0-9]{2,5})$/i);
+  return m?.[1] ? m[1].toLowerCase() : fallback;
+}
+
+/** Make a user-facing name safe to use as a download file name. */
+function sanitizeFileName(name: string): string {
+  const cleaned = name
+    .replace(/[\\/:*?"<>|]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60);
+  return cleaned || "图片";
+}
+
 // The library is split into independent groups shown as tabs: the
 // user's own material first, then the three imported hongye007
 // reference groups （动作 / 衣服 / 人物）, which never mix with the
@@ -3014,334 +5417,6 @@ const COLLECTION_TABS: { key: AssetCollection; label: string }[] = [
   { key: "character", label: "人物" },
 ];
 
-// GitHub open-source panel （开源）: prepares the complete public-repo
-// package — README with the three illustrations, MIT LICENSE and
-// .gitignore — with previews and per-file downloads, plus the exact
-// publish steps. Its headline action is the full source package: one
-// click calls buildSourcePackage, which zips ALL the real code with
-// those files server-side. It never touches board data: the package
-// is code and docs only, and the panel says so next to the checklist
-// it acts on.
-function GithubPanel({
-  revealOrigin,
-  onClose,
-}: {
-  revealOrigin: PopOrigin | null;
-  onClose: () => void;
-}) {
-  const revealRef = usePopReveal(revealOrigin);
-  const [owner, setOwner] = useState(DEFAULT_REPO_OWNER);
-  const [repo, setRepo] = useState(DEFAULT_REPO_NAME);
-  const [copied, setCopied] = useState<string | null>(null);
-  const [showReadme, setShowReadme] = useState(false);
-  const [packError, setPackError] = useState<string | null>(null);
-  const readme = buildReadme(owner, repo);
-
-  // One-click full source package: the server reads the real source
-  // files, zips them with this panel's README / LICENSE / .gitignore
-  // and the three illustrations, and hands back a download URL.
-  const packMutation = useMutation({
-    mutationFn: async () =>
-      await api.buildSourcePackage({
-        owner: (owner.trim() || DEFAULT_REPO_OWNER).slice(0, 39),
-        repo: (repo.trim() || DEFAULT_REPO_NAME).slice(0, 100),
-        readme,
-        license: MIT_LICENSE,
-        gitignore: GITIGNORE_TEXT,
-      }),
-    onError: (error) => {
-      setPackError(
-        error instanceof Error ? error.message : "打包失败，请再试一次",
-      );
-    },
-    onSuccess: (data) => {
-      setPackError(null);
-      const a = document.createElement("a");
-      a.href = data.url;
-      a.download = data.fileName;
-      a.click();
-    },
-  });
-
-  // 逐个取回 (per-file retrieval): the manifest is the exact file set
-  // of the source package; each row fetches just that one file —
-  // text comes back inline to view / copy, images download directly.
-  const [fileFilter, setFileFilter] = useState("");
-  const [viewedPath, setViewedPath] = useState<string | null>(null);
-  const [fileError, setFileError] = useState<string | null>(null);
-  const manifestQuery = useQuery({
-    queryKey: ["source-files", owner.trim(), repo.trim()],
-    queryFn: async () =>
-      await api.listSourceFiles({
-        owner: (owner.trim() || DEFAULT_REPO_OWNER).slice(0, 39),
-        repo: (repo.trim() || DEFAULT_REPO_NAME).slice(0, 100),
-      }),
-    enabled: false,
-  });
-  const fileMutation = useMutation({
-    mutationFn: async (path: string) =>
-      await api.getSourceFile({
-        owner: (owner.trim() || DEFAULT_REPO_OWNER).slice(0, 39),
-        repo: (repo.trim() || DEFAULT_REPO_NAME).slice(0, 100),
-        path,
-      }),
-    onError: (error) => {
-      setFileError(
-        error instanceof Error ? error.message : "取回失败，请再试一次",
-      );
-    },
-    onSuccess: (data) => {
-      setFileError(null);
-      setViewedPath(data.path);
-      if (data.kind === "binary" && data.downloadUrl) {
-        const a = document.createElement("a");
-        a.href = data.downloadUrl;
-        a.download = data.path.split("/").pop() ?? "file";
-        a.click();
-      }
-    },
-  });
-  const repoUrl = `https://github.com/${owner.trim() || DEFAULT_REPO_OWNER}/${repo.trim() || DEFAULT_REPO_NAME}`;
-
-  const copyText = async (key: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(key);
-      window.setTimeout(() => setCopied((c) => (c === key ? null : c)), 1600);
-    } catch {
-      setCopied(null);
-    }
-  };
-
-  const shots: { src: string; file: string; label: string; alt: string }[] = [
-    { src: githubHero, file: "github-hero.webp", label: "封面主图", alt: "无限画布封面：图片与视频节点由连线组成创作流水线，铺在黑色无限网格上" },
-    { src: githubWorkflow, file: "github-workflow.webp", label: "生成面板", alt: "生成面板配图：参考图经连线接入生成节点，右侧选比例与参考图后点生成图片" },
-    { src: githubLibrary, file: "github-library.webp", label: "视频生成", alt: "视频生成配图：16:9 与 9:16 等比例、5 秒与 10 秒时长可选，参考图连线接入" },
-  ];
-
-  const files: { name: string; desc: string; action: () => void; key: string }[] = [
-    { name: "README.md", desc: "带 3 张配图的功能说明", key: "readme", action: () => downloadTextFile("README.md", readme) },
-    { name: "LICENSE", desc: "MIT 许可证", key: "license", action: () => downloadTextFile("LICENSE", MIT_LICENSE) },
-    { name: ".gitignore", desc: "已排除 app.db / gen-inbox / 密钥", key: "gitignore", action: () => downloadTextFile(".gitignore", GITIGNORE_TEXT) },
-  ];
-
-  return (
-    <div className="absolute left-3 z-20 top-[calc(max(12px,env(safe-area-inset-top))_+_170px)] min-[560px]:top-[calc(max(12px,env(safe-area-inset-top))_+_60px)]">
-      <div ref={revealRef} className="max-h-[74dvh] w-[min(92vw,380px)] overflow-y-auto glass rounded-2xl p-3">
-        <div className="mb-2 flex items-center gap-2">
-          <FolderGit2 size={16} className="shrink-0 text-[var(--accent)]" />
-          <span className="text-sm font-semibold text-[var(--text)]">开源到 GitHub</span>
-          <span className="rounded-md bg-[var(--glass-fill)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--dim)]">MIT</span>
-          <button type="button" aria-label="关闭开源面板" onClick={onClose} className="ml-auto flex h-8 w-8 items-center justify-center rounded-lg text-[var(--dim)] hover:bg-[var(--glass-fill)] hover:text-[var(--text)]">
-            <X size={15} />
-          </button>
-        </div>
-
-        <p className="text-xs leading-relaxed text-[var(--dim)]">
-          开源包只含代码和配图。你的画布、生成图片视频、素材库图片都在排除清单里，不会进仓库。
-        </p>
-
-        {/* 完整源码包：一键把全部代码打成一个 ZIP */}
-        <div className="mt-3 rounded-xl bg-[var(--glass-fill)] p-2.5">
-          <p className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text)]">
-            <Package size={14} className="text-[var(--accent)]" /> 完整源码包
-          </p>
-          <p className="mt-1 text-[11px] leading-relaxed text-[var(--dim)]">
-            全部代码（client / server / drizzle）连同 README、LICENSE、.gitignore 和 3 张配图打成一个 ZIP，解压出来就是完整仓库，不用再逐个文件拼。
-          </p>
-          <button
-            type="button"
-            aria-label="下载完整源码包 ZIP"
-            disabled={packMutation.isPending}
-            onClick={() => packMutation.mutate()}
-            className="mt-2 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-sm font-semibold text-[var(--accent-ink)] disabled:opacity-60"
-          >
-            {packMutation.isPending ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
-            {packMutation.isPending ? "正在打包…" : "下载完整源码包（ZIP）"}
-          </button>
-          {packMutation.data && !packMutation.isPending && (
-            <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--dim)]">
-              已打包 {packMutation.data.fileCount} 个文件 · {(packMutation.data.bytes / 1024).toFixed(0)} KB，下载已开始；没开始可
-              <a href={packMutation.data.url} download={packMutation.data.fileName} className="text-[var(--accent)] underline">点这里再下一次</a>。
-            </p>
-          )}
-          {packError && (
-            <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--error-text)]">{packError}</p>
-          )}
-        </div>
-
-        {/* 逐个取回文件：和源码包完全一致的文件清单，逐个查看 / 下载 */}
-        <div className="mt-3 rounded-xl bg-[var(--glass-fill)] p-2.5">
-          <p className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text)]">
-            <FileText size={14} className="text-[var(--accent)]" /> 逐个取回文件
-          </p>
-          <p className="mt-1 text-[11px] leading-relaxed text-[var(--dim)]">
-            不下整个 ZIP 也行：拉一份和源码包完全一致的文件清单，再逐个查看或下载单个文件，一个个发出去也方便。
-          </p>
-          <button
-            type="button"
-            aria-label="获取源码包文件清单"
-            disabled={manifestQuery.isFetching}
-            onClick={() => void manifestQuery.refetch()}
-            className="mt-2 flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--glass-fill)] px-3 text-xs font-semibold text-[var(--text)] ring-1 ring-[var(--input-border)] hover:bg-[var(--glass-fill-hover)] disabled:opacity-60"
-          >
-            {manifestQuery.isFetching ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
-            {manifestQuery.isFetching
-              ? "正在读取清单…"
-              : manifestQuery.data
-                ? `重新读取清单（共 ${manifestQuery.data.files.length} 个文件）`
-                : "获取文件清单"}
-          </button>
-          {manifestQuery.isError && (
-            <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--error-text)]">
-              {manifestQuery.error instanceof Error ? manifestQuery.error.message : "读取清单失败，请再试一次"}
-            </p>
-          )}
-          {manifestQuery.data && (
-            <>
-              <input
-                aria-label="筛选文件清单"
-                value={fileFilter}
-                onChange={(e) => setFileFilter(e.target.value)}
-                placeholder="筛选文件，如 App.tsx"
-                className="mt-2 h-9 w-full rounded-lg bg-[var(--input-bg)] px-2.5 text-xs text-[var(--text)] outline-none ring-1 ring-[var(--input-border)]"
-              />
-              <div className="mt-1.5 max-h-56 space-y-1 overflow-y-auto pr-0.5">
-                {manifestQuery.data.files
-                  .filter((f) => f.path.toLowerCase().includes(fileFilter.trim().toLowerCase()))
-                  .map((f) => {
-                    const fetchingThis = fileMutation.isPending && fileMutation.variables === f.path;
-                    return (
-                      <div key={f.path} className="flex items-center gap-1.5 rounded-lg bg-[var(--thumb-bg)] px-2 py-1.5">
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[11px] font-medium text-[var(--text)]" title={f.path}>{f.path}</span>
-                          <span className="block text-[10px] text-[var(--dim)]">{(f.bytes / 1024).toFixed(1)} KB · {f.kind === "text" ? "文本" : "图片"}</span>
-                        </span>
-                        <button
-                          type="button"
-                          aria-label={f.kind === "text" ? `查看文件 ${f.path}` : `下载文件 ${f.path}`}
-                          disabled={fileMutation.isPending}
-                          onClick={() => fileMutation.mutate(f.path)}
-                          className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-[var(--accent)] px-2 text-[11px] font-semibold text-[var(--accent-ink)] disabled:opacity-60"
-                        >
-                          {fetchingThis ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
-                          {f.kind === "text" ? "查看" : "下载"}
-                        </button>
-                      </div>
-                    );
-                  })}
-                {manifestQuery.data.files.filter((f) => f.path.toLowerCase().includes(fileFilter.trim().toLowerCase())).length === 0 && (
-                  <p className="py-2 text-center text-[11px] text-[var(--dim)]">没有匹配的文件</p>
-                )}
-              </div>
-            </>
-          )}
-          {fileError && (
-            <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--error-text)]">{fileError}</p>
-          )}
-          {fileMutation.data && viewedPath === fileMutation.data.path && fileMutation.data.content != null && (
-            <div className="mt-2">
-              <div className="flex items-center gap-1.5">
-                <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-[var(--text)]" title={fileMutation.data.path}>{fileMutation.data.path}</span>
-                <button type="button" aria-label="复制文件内容" onClick={() => void copyText(`file:${fileMutation.data.path}`, fileMutation.data.content ?? "")} className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-[var(--dim)] hover:bg-[var(--glass-fill-hover)] hover:text-[var(--text)]">
-                  {copied === `file:${fileMutation.data.path}` ? <Check size={12} /> : <Copy size={12} />} {copied === `file:${fileMutation.data.path}` ? "已复制" : "复制内容"}
-                </button>
-                <button type="button" aria-label="收起文件内容" onClick={() => setViewedPath(null)} className="flex h-8 shrink-0 items-center rounded-lg px-2 text-[11px] font-medium text-[var(--dim)] hover:bg-[var(--glass-fill-hover)] hover:text-[var(--text)]">
-                  收起
-                </button>
-              </div>
-              <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded-xl bg-[var(--input-bg)] p-2.5 text-[11px] leading-relaxed text-[var(--text)] ring-1 ring-[var(--input-border)]">{fileMutation.data.content}</pre>
-            </div>
-          )}
-        </div>
-
-        {/* 配图 */}
-        <div className="mt-3">
-          <p className="mb-1.5 text-xs font-semibold text-[var(--text)]">README 配图 · 放进 docs/images/</p>
-          <div className="space-y-2">
-            {shots.map((s) => (
-              <figure key={s.file} className="overflow-hidden rounded-xl ring-1 ring-[var(--media-ring)]">
-                <img src={s.src} alt={s.alt} className="aspect-[16/9] w-full object-cover" loading="lazy" />
-                <figcaption className="flex items-center gap-2 bg-[var(--thumb-bg)] px-2.5 py-1.5">
-                  <span className="min-w-0 flex-1 truncate text-xs text-[var(--text)]">{s.label} · {s.file}</span>
-                  <a href={s.src} download={s.file} aria-label={`下载配图${s.label}`} className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-[var(--glass-fill)] px-2 text-xs font-medium text-[var(--text)] hover:bg-[var(--glass-fill-hover)]">
-                    <Download size={13} /> 下载
-                  </a>
-                </figcaption>
-              </figure>
-            ))}
-          </div>
-        </div>
-
-        {/* 仓库信息 */}
-        <div className="mt-3 space-y-1.5">
-          <p className="text-xs font-semibold text-[var(--text)]">仓库信息</p>
-          <label className="block text-[11px] text-[var(--dim)]">
-            GitHub 用户名
-            <input aria-label="GitHub 用户名" value={owner} onChange={(e) => setOwner(e.target.value)} className="mt-0.5 h-9 w-full rounded-lg bg-[var(--input-bg)] px-2.5 text-sm text-[var(--text)] outline-none ring-1 ring-[var(--input-border)]" />
-          </label>
-          <label className="block text-[11px] text-[var(--dim)]">
-            仓库名
-            <input aria-label="GitHub 仓库名" value={repo} onChange={(e) => setRepo(e.target.value)} className="mt-0.5 h-9 w-full rounded-lg bg-[var(--input-bg)] px-2.5 text-sm text-[var(--text)] outline-none ring-1 ring-[var(--input-border)]" />
-          </label>
-          <div className="flex items-center gap-1.5">
-            <span className="min-w-0 flex-1 truncate rounded-lg bg-[var(--thumb-bg)] px-2.5 py-2 text-xs text-[var(--dim)]">{repoUrl}</span>
-            <button type="button" aria-label="复制仓库地址" onClick={() => void copyText("url", repoUrl)} className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-[var(--glass-fill)] px-2 text-xs font-medium text-[var(--text)] hover:bg-[var(--glass-fill-hover)]">
-              {copied === "url" ? <Check size={13} /> : <Copy size={13} />} {copied === "url" ? "已复制" : "复制"}
-            </button>
-          </div>
-          <p className="text-[11px] leading-relaxed text-[var(--dim)]">仓库描述（建库时粘贴）：把图片、视频和 AI 生成节点铺在一张无限画布上 — Topics：infinite-canvas, ai, react, typescript, comfyui-alternative</p>
-        </div>
-
-        {/* 文件下载 */}
-        <div className="mt-3 space-y-1.5">
-          <p className="text-xs font-semibold text-[var(--text)]">开源文件</p>
-          {files.map((f) => (
-            <div key={f.key} className="flex items-center gap-2 rounded-xl bg-[var(--glass-fill)] px-2.5 py-2">
-              <FileText size={15} className="shrink-0 text-[var(--accent)]" />
-              <span className="min-w-0 flex-1">
-                <span className="block text-sm font-medium text-[var(--text)]">{f.name}</span>
-                <span className="block truncate text-[11px] text-[var(--dim)]">{f.desc}</span>
-              </span>
-              <button type="button" aria-label={`复制${f.name}内容`} onClick={() => void copyText(f.key, f.key === "readme" ? readme : f.key === "license" ? MIT_LICENSE : GITIGNORE_TEXT)} className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium text-[var(--dim)] hover:bg-[var(--glass-fill-hover)] hover:text-[var(--text)]">
-                {copied === f.key ? <Check size={13} /> : <Copy size={13} />} {copied === f.key ? "已复制" : "复制"}
-              </button>
-              <button type="button" aria-label={`下载${f.name}`} onClick={f.action} className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-[var(--accent)] px-2 text-xs font-semibold text-[var(--accent-ink)]">
-                <Download size={13} /> 下载
-              </button>
-            </div>
-          ))}
-          <button type="button" aria-label={showReadme ? "收起 README 预览" : "预览 README 全文"} aria-expanded={showReadme} onClick={() => setShowReadme((v) => !v)} className="flex h-8 w-full items-center justify-center rounded-lg text-xs font-medium text-[var(--dim)] hover:bg-[var(--glass-fill)] hover:text-[var(--text)]">
-            {showReadme ? "收起 README 预览" : "预览 README 全文"}
-          </button>
-          {showReadme && (
-            <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-xl bg-[var(--input-bg)] p-2.5 text-[11px] leading-relaxed text-[var(--text)] ring-1 ring-[var(--input-border)]">{readme}</pre>
-          )}
-        </div>
-
-        {/* 发布步骤 + 安全清单 */}
-        <div className="mt-3 rounded-xl bg-[var(--glass-fill)] p-2.5">
-          <p className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text)]"><ShieldCheck size={14} className="text-[var(--accent)]" /> 发布前清单</p>
-          <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-[var(--dim)]">
-            <li>包含：源码包里的 client/、server/、drizzle/ 代码 + README / LICENSE / .gitignore + docs/images/ 配图</li>
-            <li>排除：app.db（你的画布数据）、gen-inbox/（生成文件）、素材库种子图、任何 token / 密钥 — 源码包里本来就不含这些</li>
-            <li>导入的第三方参考图（动作 / 衣服 / 人物）不在 MIT 授权内，不要随仓库发布</li>
-          </ul>
-          <ol className="mt-2 list-decimal space-y-1 pl-4 text-[11px] leading-relaxed text-[var(--dim)]">
-            <li>下载上面的完整源码包并解压（也可以用「逐个取回文件」把文件一个个取出来组装）</li>
-            <li>在 GitHub 新建 Public 仓库 {repo.trim() || DEFAULT_REPO_NAME}，不要勾选初始化 README</li>
-            <li>把解压出的全部文件放进仓库根目录，git add 前用 git status 核对没有 app.db 和 gen-inbox，再 commit 并 push</li>
-          </ol>
-          <a href="https://github.com/new" target="_blank" rel="noreferrer" aria-label="去 GitHub 新建仓库" className="mt-2.5 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-sm font-semibold text-[var(--accent-ink)]">
-            <FolderGit2 size={15} /> 去 GitHub 新建仓库
-          </a>
-          <p className="mt-1.5 text-center text-[11px] text-[var(--dim)]">建好仓库后把仓库地址发回聊天，剩下的推送可以接着帮你核对。</p>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function LibraryPanel({
   revealOrigin,
   assets,
@@ -3349,9 +5424,14 @@ function LibraryPanel({
   adding,
   onClose,
   onUse,
+  onDownload,
   onAddClick,
   onRename,
   onDelete,
+  stageProjects,
+  onOpenStageProject,
+  onImportStageProject,
+  onDeleteStageProject,
 }: {
   revealOrigin: PopOrigin | null;
   assets: LibraryAsset[];
@@ -3359,9 +5439,15 @@ function LibraryPanel({
   adding: boolean;
   onClose: () => void;
   onUse: (asset: LibraryAsset) => void;
+  onDownload: (asset: LibraryAsset) => void;
   onAddClick: () => void;
   onRename: (assetId: number, name: string) => void;
   onDelete: (assetId: number) => void;
+  /** 3D 预演台 animations: saved here by default, not on a canvas. */
+  stageProjects: StageProject[];
+  onOpenStageProject: (project: StageProject) => void;
+  onImportStageProject: (project: StageProject) => void;
+  onDeleteStageProject: (project: StageProject) => void;
 }) {
   const revealRef = usePopReveal(revealOrigin);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -3369,7 +5455,8 @@ function LibraryPanel({
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(
     null,
   );
-  const [tab, setTab] = useState<AssetCollection>("mine");
+  const [tab, setTab] = useState<AssetCollection | "stage">("mine");
+  const [confirmDeleteStageId, setConfirmDeleteStageId] = useState<number | null>(null);
 
   const groups: Record<AssetCollection, LibraryAsset[]> = {
     mine: assets.filter((a) => a.collection === "mine"),
@@ -3379,18 +5466,28 @@ function LibraryPanel({
   };
   // An imported group only earns a tab once it holds something; if the
   // active group empties out (everything deleted), fall back to 我的素材.
-  const visibleTabs = COLLECTION_TABS.filter(
-    (t) => t.key === "mine" || groups[t.key].length > 0,
-  );
-  const activeTab: AssetCollection =
-    tab === "mine" || groups[tab].length > 0 ? tab : "mine";
-  const shown = groups[activeTab];
+  const visibleTabs: { key: AssetCollection | "stage"; label: string; count: number }[] = [
+    ...COLLECTION_TABS.filter(
+      (t) => t.key === "mine" || groups[t.key].length > 0,
+    ).map((t) => ({ ...t, count: groups[t.key].length })),
+    // 预演动画 always has a tab: it is where a finished previs
+    // lives by default, so the home for it must be findable even
+    // before the first one is made.
+    { key: "stage" as const, label: "预演动画", count: stageProjects.length },
+  ];
+  const activeTab: AssetCollection | "stage" =
+    tab === "stage" || tab === "mine" || groups[tab].length > 0
+      ? tab
+      : "mine";
+  const shown = activeTab === "stage" ? [] : groups[activeTab];
   const countText =
-    activeTab === "pose"
-      ? `${shown.length} 个姿势`
-      : activeTab === "costume"
-        ? `${shown.length} 套衣服`
-        : `${shown.length} 个人物`;
+    activeTab === "stage"
+      ? `${stageProjects.length} 个预演动画`
+      : activeTab === "pose"
+        ? `${shown.length} 个姿势`
+        : activeTab === "costume"
+          ? `${shown.length} 套衣服`
+          : `${shown.length} 个人物`;
 
   const commitRename = (asset: LibraryAsset) => {
     const name = editName.trim();
@@ -3404,7 +5501,7 @@ function LibraryPanel({
     >
       <div
         ref={revealRef}
-        className="max-h-[62dvh] w-[min(88vw,330px)] overflow-y-auto glass rounded-2xl p-3"
+        className="scroll-slim max-h-[62dvh] w-[min(88vw,330px)] overflow-y-auto glass rounded-2xl p-3"
       >
         <div className="mb-2 flex items-center gap-2">
           <LibraryBig size={16} className="shrink-0 text-[var(--accent)]" />
@@ -3431,28 +5528,28 @@ function LibraryPanel({
             aria-label="素材分组"
           >
             {visibleTabs.map((t) => (
-              <button
+              <PillTab
                 key={t.key}
-                type="button"
                 role="tab"
-                aria-selected={activeTab === t.key}
-                aria-label={`${t.label}分组，共 ${groups[t.key].length} 个`}
+                ariaSelected={activeTab === t.key}
+                ariaLabel={`${t.label}分组，共 ${t.count} 个`}
+                active={activeTab === t.key}
+                pillId="library-tab"
+                pillClassName="bg-[var(--accent)]"
                 onClick={() => {
                   setTab(t.key);
                   setEditingId(null);
                   setConfirmDeleteId(null);
                 }}
-                className={`flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium transition ${
+                className={`flex h-8 items-center rounded-lg px-2.5 text-xs font-medium transition-colors ${
                   activeTab === t.key
-                    ? "bg-[var(--accent)] text-[var(--accent-ink)]"
+                    ? "text-[var(--accent-ink)]"
                     : "bg-[var(--glass-fill)] text-[var(--dim)] hover:text-[var(--text)]"
                 }`}
               >
                 {t.label}
-                <span className="text-[10px] opacity-75">
-                  {groups[t.key].length}
-                </span>
-              </button>
+                <span className="text-[10px] opacity-75">{t.count}</span>
+              </PillTab>
             ))}
           </div>
         )}
@@ -3461,6 +5558,87 @@ function LibraryPanel({
           <p className="flex items-center gap-2 py-3 text-xs text-[var(--dim)]">
             <Loader2 size={12} className="animate-spin" /> 正在读取素材库…
           </p>
+        ) : activeTab === "stage" ? (
+          stageProjects.length === 0 ? (
+            <p className="py-2 text-xs leading-relaxed text-[var(--dim)]">
+              还没有预演动画。在首页切到「3D 预演台」输入提示词，动画在预演台里做好后默认存到这里，不进画布；要用时再从这里导入画布。
+            </p>
+          ) : (
+            <>
+              <Stagger step={0.04} className="grid grid-cols-2 gap-2">
+                {stageProjects.map((project) => (
+                  <Item key={project.id} className="min-w-0">
+                    <button
+                      type="button"
+                      aria-label={`在预演台打开预演动画「${project.name}」`}
+                      title={`在预演台打开「${project.name}」`}
+                      onClick={() => onOpenStageProject(project)}
+                      className="relative block w-full overflow-hidden rounded-lg bg-[var(--thumb-bg)] ring-1 ring-[var(--media-ring)] transition hover:ring-[var(--accent)]"
+                    >
+                      {project.coverUrl ? (
+                        <CanvasImage
+                          src={project.coverUrl}
+                          alt={project.name}
+                          variant="thumb"
+                          loading="lazy"
+                          className="relative block w-full"
+                          imgClassName="aspect-[4/3] w-full object-cover"
+                        />
+                      ) : (
+                        <span className="flex aspect-[4/3] w-full items-center justify-center text-[var(--accent)]">
+                          <Boxes size={26} />
+                        </span>
+                      )}
+                      <span className="absolute left-1 top-1 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        预演动画
+                      </span>
+                    </button>
+                    <span
+                      className="mt-1 block truncate text-xs text-[var(--text)]"
+                      title={project.prompt || project.name}
+                    >
+                      {project.name}
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label={`导入预演动画「${project.name}」到画布`}
+                        onClick={() => onImportStageProject(project)}
+                        className="flex h-7 flex-1 items-center justify-center rounded-md bg-[var(--glass-fill)] px-1 text-[11px] font-medium text-[var(--text)] hover:bg-[var(--glass-fill-hover)]"
+                      >
+                        导入画布
+                      </button>
+                      {confirmDeleteStageId === project.id ? (
+                        <button
+                          type="button"
+                          aria-label={`确认删除预演动画「${project.name}」`}
+                          onClick={() => {
+                            setConfirmDeleteStageId(null);
+                            onDeleteStageProject(project);
+                          }}
+                          className="flex h-7 shrink-0 items-center rounded-md bg-[var(--danger)] px-1.5 text-[11px] font-semibold text-white"
+                        >
+                          删除
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`删除预演动画「${project.name}」`}
+                          onClick={() => setConfirmDeleteStageId(project.id)}
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--dim)] hover:bg-[var(--glass-fill)] hover:text-[var(--danger)]"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </span>
+                  </Item>
+                ))}
+              </Stagger>
+              <p className="mt-2 text-[11px] leading-relaxed text-[var(--dim)]">
+                点封面进预演台重播、继续改；点「导入画布」才把预演台放到当前画布，素材库里保留一份。
+              </p>
+            </>
+          )
         ) : shown.length === 0 ? (
           <p className="py-2 text-xs leading-relaxed text-[var(--dim)]">
             {activeTab === "mine"
@@ -3473,9 +5651,9 @@ function LibraryPanel({
           </p>
         ) : (
           <>
-            <div className="grid grid-cols-3 gap-2">
+            <Stagger key={activeTab} step={0.025} className="grid grid-cols-3 gap-2">
               {shown.map((a) => (
-                <div key={a.id} className="min-w-0">
+                <Item key={a.id} className="min-w-0">
                   <button
                     type="button"
                     aria-label={`把「${a.name}」放到画布`}
@@ -3483,11 +5661,13 @@ function LibraryPanel({
                     onClick={() => onUse(a)}
                     className="block w-full overflow-hidden rounded-lg bg-[var(--thumb-bg)] ring-1 ring-[var(--media-ring)] transition hover:ring-[var(--accent)]"
                   >
-                    <img
+                    <CanvasImage
                       src={a.url}
                       alt={a.name}
-                      className="aspect-square w-full object-cover"
+                      variant="thumb"
                       loading="lazy"
+                      className="relative block w-full"
+                      imgClassName="aspect-square w-full object-cover"
                     />
                   </button>
                   {editingId === a.id ? (
@@ -3522,6 +5702,14 @@ function LibraryPanel({
                         {a.name}
                       </span>
                       <span className="flex items-center justify-end gap-0.5">
+                        <button
+                          type="button"
+                          aria-label={`下载「${a.name}」到本机`}
+                          onClick={() => onDownload(a)}
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--dim)] hover:bg-[var(--glass-fill)] hover:text-[var(--text)]"
+                        >
+                          <Download size={12} />
+                        </button>
                         <button
                           type="button"
                           aria-label={`给「${a.name}」改名`}
@@ -3559,12 +5747,12 @@ function LibraryPanel({
                       </span>
                     </span>
                   )}
-                </div>
+                </Item>
               ))}
-            </div>
+            </Stagger>
             <p className="mt-2 text-[11px] leading-relaxed text-[var(--dim)]">
               {activeTab === "mine"
-                ? "点图片放到画布，再从图片两侧的圆点拖一条线到生成节点就能作参考。删除人物不会影响已经放到画布上的图。"
+                ? "点图片放到画布，再从图片两侧的圆点拖一条线到生成节点就能作参考。名字旁的下载图标可以把图片存到本机。删除人物不会影响已经放到画布上的图。"
                 : activeTab === "pose"
                   ? "点图片放到画布，再从图片两侧的圆点拖一条线到生成节点就能作姿势参考。删除不会影响已经放到画布上的图。"
                   : activeTab === "costume"
@@ -3614,12 +5802,14 @@ function WarehousePanel({
   loading,
   onClose,
   onUse,
+  onDownload,
 }: {
   revealOrigin: PopOrigin | null;
   items: WarehouseItem[];
   loading: boolean;
   onClose: () => void;
   onUse: (item: WarehouseItem) => void;
+  onDownload: (item: WarehouseItem) => void;
 }) {
   const revealRef = usePopReveal(revealOrigin);
   const [filter, setFilter] = useState<WarehouseFilter>("all");
@@ -3635,7 +5825,7 @@ function WarehousePanel({
     <div className="absolute left-3 z-20 top-[calc(max(12px,env(safe-area-inset-top))_+_170px)] min-[560px]:top-[calc(max(12px,env(safe-area-inset-top))_+_60px)]">
       <div
         ref={revealRef}
-        className="max-h-[62dvh] w-[min(88vw,330px)] overflow-y-auto glass rounded-2xl p-3"
+        className="scroll-slim max-h-[62dvh] w-[min(88vw,330px)] overflow-y-auto glass rounded-2xl p-3"
       >
         <div className="mb-2 flex items-center gap-2">
           <Warehouse size={16} className="shrink-0 text-[var(--accent)]" />
@@ -3661,22 +5851,24 @@ function WarehousePanel({
           aria-label="仓库筛选"
         >
           {WAREHOUSE_TABS.map((t) => (
-            <button
+            <PillTab
               key={t.key}
-              type="button"
               role="tab"
-              aria-selected={filter === t.key}
-              aria-label={`${t.label}，共 ${counts[t.key]} 条`}
+              ariaSelected={filter === t.key}
+              ariaLabel={`${t.label}，共 ${counts[t.key]} 条`}
+              active={filter === t.key}
+              pillId="warehouse-tab"
+              pillClassName="bg-[var(--accent)]"
               onClick={() => setFilter(t.key)}
-              className={`flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium transition ${
+              className={`flex h-8 items-center rounded-lg px-2.5 text-xs font-medium transition-colors ${
                 filter === t.key
-                  ? "bg-[var(--accent)] text-[var(--accent-ink)]"
+                  ? "text-[var(--accent-ink)]"
                   : "bg-[var(--glass-fill)] text-[var(--dim)] hover:text-[var(--text)]"
               }`}
             >
               {t.label}
               <span className="text-[10px] opacity-75">{counts[t.key]}</span>
-            </button>
+            </PillTab>
           ))}
         </div>
 
@@ -3694,9 +5886,9 @@ function WarehousePanel({
           </p>
         ) : (
           <>
-            <div className="grid grid-cols-3 gap-2">
+            <Stagger key={filter} step={0.025} className="grid grid-cols-3 gap-2">
               {shown.map((item) => (
-                <div key={item.jobId} className="min-w-0">
+                <Item key={item.jobId} className="min-w-0">
                   <button
                     type="button"
                     aria-label={`把生成的${item.kind === "video" ? "视频" : "图片"}「${item.prompt}」放到画布`}
@@ -3704,21 +5896,29 @@ function WarehousePanel({
                     onClick={() => onUse(item)}
                     className="relative block w-full overflow-hidden rounded-lg bg-[var(--thumb-bg)] ring-1 ring-[var(--media-ring)] transition hover:ring-[var(--accent)]"
                   >
-                    {item.kind === "video" ? (
-                      <video
-                        src={`${item.url}#t=0.1`}
-                        preload="metadata"
-                        muted
-                        playsInline
-                        aria-label={item.prompt}
+                    {item.kind === "video" && item.thumbUrl ? (
+                      <CanvasImage
+                        src={item.thumbUrl}
+                        alt={item.prompt}
+                        variant="thumb"
+                        loading="lazy"
+                        className="relative block w-full"
+                        imgClassName="aspect-square w-full object-cover"
+                      />
+                    ) : item.kind === "video" ? (
+                      <CanvasVideoThumb
+                        src={item.url}
+                        label={item.prompt}
                         className="pointer-events-none aspect-square w-full object-cover"
                       />
                     ) : (
-                      <img
-                        src={item.url}
+                      <CanvasImage
+                        src={item.thumbUrl ?? item.url}
                         alt={item.prompt}
-                        className="aspect-square w-full object-cover"
+                        variant="thumb"
                         loading="lazy"
+                        className="relative block w-full"
+                        imgClassName="aspect-square w-full object-cover"
                       />
                     )}
                     <span className="absolute bottom-1 left-1 flex items-center gap-1 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">
@@ -3738,24 +5938,50 @@ function WarehousePanel({
                   >
                     {item.prompt}
                   </span>
-                  <span className="block truncate text-[10px] text-[var(--dim)]">
-                    {new Date(item.createdAt).toLocaleDateString("zh-CN", {
-                      month: "numeric",
-                      day: "numeric",
-                    })}{" "}
-                    {new Date(item.createdAt).toLocaleTimeString("zh-CN", {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                      hour12: false,
-                    })}
-                    {" · "}
-                    {item.boardName}
+                  {item.providerName && (
+                    <span
+                      className="flex items-center gap-1 text-[10px] leading-snug text-[var(--accent)]"
+                      title={`${item.providerName}${item.model ? ` · ${item.model}` : ""}`}
+                    >
+                      <ProviderLogo
+                        src={logoForProviderName(item.providerName)}
+                        name={item.providerName}
+                        size={13}
+                      />
+                      <span className="min-w-0 truncate">
+                        {item.providerName}
+                        {item.model ? ` · ${item.model}` : ""}
+                      </span>
+                    </span>
+                  )}
+                  <span className="mt-0.5 flex items-center gap-1">
+                    <span className="min-w-0 flex-1 truncate text-[10px] text-[var(--dim)]">
+                      {new Date(item.createdAt).toLocaleDateString("zh-CN", {
+                        month: "numeric",
+                        day: "numeric",
+                      })}{" "}
+                      {new Date(item.createdAt).toLocaleTimeString("zh-CN", {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        hour12: false,
+                      })}
+                      {" · "}
+                      {item.boardName}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`下载这个${item.kind === "video" ? "视频" : "图片"}到本机`}
+                      onClick={() => onDownload(item)}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--dim)] hover:bg-[var(--glass-fill)] hover:text-[var(--text)]"
+                    >
+                      <Download size={12} />
+                    </button>
                   </span>
-                </div>
+                </Item>
               ))}
-            </div>
+            </Stagger>
             <p className="mt-2 text-[11px] leading-relaxed text-[var(--dim)]">
-              点任意一条就把它放到当前画布中间，按画布上现有的大小落地；同一条可以反复取用。成品按生成时间从新到旧排列，最多显示最近
+              点任意一条就把它放到当前画布中间，按画布上现有的大小落地；同一条可以反复取用。日期旁的下载图标可以把成品存到本机。成品按生成时间从新到旧排列，最多显示最近
               300 条。
             </p>
           </>
@@ -3768,7 +5994,141 @@ function WarehousePanel({
 function refNodeLabel(n: CanvasNode): string {
   if (n.type === "image") return "图片";
   if (n.type === "video") return "视频";
+  if (n.type === "stage") return "3D预演";
   return (n.genKind ?? "image") === "video" ? "生成视频" : "生成图片";
+}
+
+/** 多镜头分镜时间轴编辑：rows of 起止秒 + 镜头描述, written into the
+ * prompt as a 【分镜时间轴】 block the Video 2 segment follows with
+ * in-segment cuts. Re-applying replaces the previous block. */
+function ShotTimelineEditor({
+  duration,
+  disabled,
+  onApply,
+}: {
+  duration: number;
+  disabled: boolean;
+  onApply: (block: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState<{ from: number; to: number; text: string }[]>(
+    () => {
+      const third = Math.max(1, Math.round(duration / 3));
+      return [
+        { from: 0, to: third, text: "镜头1 全景交代场景，人物入画" },
+        { from: third, to: third * 2, text: "镜头2 中景对话/动作推进" },
+        { from: third * 2, to: duration, text: "镜头3 近景反应，钩子收尾" },
+      ];
+    },
+  );
+  const patchRow = (i: number, patch: Partial<(typeof rows)[number]>) =>
+    setRows((prev) => prev.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  return (
+    <div className="mt-2">
+      <button
+        type="button"
+        aria-label="编辑多镜头分镜时间轴"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen((v) => !v)}
+        className="flex h-8 items-center gap-1 rounded-lg bg-[var(--glass-fill)] px-2.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--glass-fill-hover)] disabled:opacity-40"
+      >
+        <Clapperboard size={13} /> 多镜头分镜时间轴
+        <span className="text-[var(--dim)]">段内切镜 · {duration} 秒</span>
+      </button>
+      {open && (
+        <div className="mt-1.5 space-y-1.5 rounded-xl bg-[var(--glass-fill)] p-2">
+          {rows.map((r, i) => (
+            <div key={i} className="flex items-center gap-1.5">
+              <input
+                aria-label={`镜头 ${i + 1} 起始秒`}
+                type="number"
+                min={0}
+                max={duration}
+                value={r.from}
+                disabled={disabled}
+                onChange={(e) =>
+                  patchRow(i, { from: Number(e.target.value) || 0 })
+                }
+                className="h-8 w-14 rounded-lg border border-[var(--input-border)] bg-[var(--input-bg)] px-1.5 text-xs text-[var(--text)] outline-none"
+              />
+              <span className="text-xs text-[var(--dim)]">–</span>
+              <input
+                aria-label={`镜头 ${i + 1} 结束秒`}
+                type="number"
+                min={0}
+                max={duration}
+                value={r.to}
+                disabled={disabled}
+                onChange={(e) =>
+                  patchRow(i, { to: Number(e.target.value) || 0 })
+                }
+                className="h-8 w-14 rounded-lg border border-[var(--input-border)] bg-[var(--input-bg)] px-1.5 text-xs text-[var(--text)] outline-none"
+              />
+              <span className="text-xs text-[var(--dim)]">s</span>
+              <input
+                aria-label={`镜头 ${i + 1} 描述`}
+                value={r.text}
+                disabled={disabled}
+                onChange={(e) => patchRow(i, { text: e.target.value })}
+                className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--input-border)] bg-[var(--input-bg)] px-2 text-xs text-[var(--text)] outline-none"
+              />
+              <button
+                type="button"
+                aria-label={`删除镜头 ${i + 1}`}
+                disabled={disabled || rows.length <= 1}
+                onClick={() =>
+                  setRows((prev) => prev.filter((_, j) => j !== i))
+                }
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--dim)] hover:bg-[var(--glass-fill-hover)] disabled:opacity-40"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          ))}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              aria-label="添加一个镜头"
+              disabled={disabled || rows.length >= 8}
+              onClick={() =>
+                setRows((prev) => [
+                  ...prev,
+                  {
+                    from: prev[prev.length - 1]?.to ?? 0,
+                    to: duration,
+                    text: `镜头${prev.length + 1} `,
+                  },
+                ])
+              }
+              className="flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-[var(--accent)] hover:bg-[var(--glass-fill-hover)] disabled:opacity-40"
+            >
+              <Plus size={13} /> 加镜头
+            </button>
+            <button
+              type="button"
+              aria-label="把分镜时间轴写入提示词"
+              disabled={disabled}
+              onClick={() => {
+                const block =
+                  "【分镜时间轴】" +
+                  rows
+                    .filter((r) => r.text.trim())
+                    .map((r) => `${r.from}-${r.to}s ${r.text.trim()}`)
+                    .join("；") +
+                  "。段内按此切镜，一条生成完成，人物场景跨镜一致。";
+                onApply(block);
+                setOpen(false);
+              }}
+              className="flex h-8 items-center rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-[var(--accent-ink)] disabled:opacity-40"
+            >
+              写入提示词
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function GenPanel({
@@ -3777,14 +6137,18 @@ function GenPanel({
   job,
   refs,
   addableRefs,
+  providers,
+  onOpenProviders,
   onAddRef,
   onPatch,
   onPromptChange,
   onRemoveRef,
   pos,
   onPosChange,
+  onDeriveVideo,
   onGenerate,
   onCancel,
+  onDownload,
   onDuplicate,
   onDelete,
 }: {
@@ -3793,14 +6157,18 @@ function GenPanel({
   job?: GenJob;
   refs: { edge: CanvasEdge; node: CanvasNode }[];
   addableRefs: CanvasNode[];
+  providers: ProviderEntry[];
+  onOpenProviders: () => void;
   onAddRef: (fromId: string) => void;
   onPatch: (id: string, patch: Partial<CanvasNode>) => void;
   onPromptChange: (id: string, text: string) => void;
   onRemoveRef: (edgeId: string) => void;
   pos: { x: number; y: number } | null;
   onPosChange: (pos: { x: number; y: number } | null) => void;
+  onDeriveVideo: (mode: "extend" | "edit") => void;
   onGenerate: () => void;
   onCancel: () => void;
+  onDownload: () => void;
   onDuplicate: () => void;
   onDelete: () => void;
 }) {
@@ -3808,10 +6176,26 @@ function GenPanel({
   const kind = node.genKind ?? "image";
   const aspect = (node.aspect ?? "16:9") as Aspect;
   const duration = node.durationSec ?? 5;
+  const resolution = nodeResolution(node, kind);
   const status = node.genStatus ?? "idle";
   const generating = status === "generating";
   const prompt = node.text ?? "";
   const promptEmpty = !prompt.trim();
+  // Generation engine: null providerId = Muse built-in (default);
+  // otherwise a saved external platform config that supports this
+  // node's kind. A providerId pointing at a deleted config or a
+  // platform without this kind stays visible as a warning instead of
+  // silently falling back.
+  const engineOptions = providers.filter(
+    (p) =>
+      p.config &&
+      (kind === "image" ? p.supportsImage : p.supportsVideo),
+  );
+  const selectedEngine = engineOptions.find(
+    (p) => p.config?.id === node.providerId,
+  );
+  const engineMissing =
+    node.providerId != null && !selectedEngine;
 
   // Tick while generating so the "已等待" readout stays current.
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -3964,7 +6348,7 @@ function GenPanel({
     >
       <div
         ref={revealRef}
-        className="max-h-[85dvh] w-[min(94vw,560px)] overflow-y-auto glass rounded-2xl p-3"
+        className="scroll-slim max-h-[85dvh] w-[min(94vw,560px)] overflow-y-auto glass rounded-2xl p-3"
       >
         <div
           className="mb-2 flex cursor-grab touch-none items-center gap-2 active:cursor-grabbing"
@@ -4015,10 +6399,15 @@ function GenPanel({
             </button>
           </div>
           <span className="text-xs text-[var(--dim)]">
-            参数：{aspect}
+            参数：{aspect} · {resolutionLabel(resolution, kind)}
             {kind === "video" ? ` · ${duration} 秒` : ""}
           </span>
           <div className="ml-auto flex items-center gap-0.5">
+            {node.blobKey && (
+              <ToolBtn label="下载成品到本机" onClick={onDownload}>
+                <Download size={15} />
+              </ToolBtn>
+            )}
             <ToolBtn label="复制节点" onClick={onDuplicate}>
               <Copy size={15} />
             </ToolBtn>
@@ -4044,6 +6433,83 @@ function GenPanel({
         />
 
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <span className="text-xs text-[var(--dim)]">生成引擎</span>
+          {selectedEngine && (
+            <ProviderLogo
+              src={logoForProvider(selectedEngine)}
+              name={selectedEngine.config?.name}
+              size={20}
+              className="rounded-md"
+            />
+          )}
+          <select
+            aria-label="生成引擎"
+            value={node.providerId ?? ""}
+            disabled={generating}
+            onChange={(e) => {
+              const providerId = e.target.value
+                ? Number(e.target.value)
+                : null;
+              onPatch(node.id, {
+                providerId,
+                // External platforms only take 5/10s here; a long
+                // built-in segment clamps instead of failing later.
+                ...(providerId != null &&
+                kind === "video" &&
+                !(EXTERNAL_VIDEO_DURATIONS as readonly number[]).includes(
+                  duration,
+                )
+                  ? { durationSec: 10 }
+                  : {}),
+              });
+            }}
+            className="h-8 min-w-0 max-w-full rounded-lg bg-[var(--glass-fill)] px-2 text-xs font-medium text-[var(--text)] outline-none disabled:opacity-40"
+          >
+            <option value="">Muse 内置 · {kind === "video" ? "Video 2" : "Image 2"}（默认）</option>
+            {engineOptions.map((p) => (
+              <option key={p.presetId} value={p.config?.id}>
+                {p.config?.name}
+                {kind === "image"
+                  ? p.config?.imageModel
+                    ? ` · ${p.config.imageModel}`
+                    : ""
+                  : p.config?.videoModel
+                    ? ` · ${p.config.videoModel}`
+                    : ""}
+              </option>
+            ))}
+            {engineMissing && (
+              <option value={node.providerId ?? ""}>
+                之前选的平台已不可用
+              </option>
+            )}
+          </select>
+          <button
+            type="button"
+            aria-label="打开模型 API 配置外部平台"
+            onClick={onOpenProviders}
+            className="flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-[var(--accent)] hover:bg-[var(--glass-fill)]"
+          >
+            <KeyRound size={12} /> 外接平台
+          </button>
+          {engineMissing ? (
+            <span className="text-xs text-[var(--error-text)]">
+              这个节点之前选的平台配置没了或不支持{kind === "image" ? "图片" : "视频"}，重新选一个引擎再生成
+            </span>
+          ) : selectedEngine ? (
+            <span className="text-xs text-[var(--dim)]">
+              用你自己的 {selectedEngine.config?.name} Key 生成，费用走该平台账户
+            </span>
+          ) : !selectedEngine ? (
+            <span className="text-xs text-[var(--dim)]">
+              {kind === "video"
+                ? "单段最长 30 秒 · 段内多镜头切镜 · 声音同步 · 原生 720p/24fps"
+                : "连参考图可多轮编辑：身份保持、只改要求改的部分，画面文字清晰"}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
           <span className="text-xs text-[var(--dim)]">比例</span>
           {ASPECTS.map((a) => (
             <button
@@ -4061,7 +6527,10 @@ function GenPanel({
           {kind === "video" && (
             <>
               <span className="ml-2 text-xs text-[var(--dim)]">时长</span>
-              {VIDEO_DURATIONS.map((d) => (
+              {(selectedEngine
+                ? EXTERNAL_VIDEO_DURATIONS
+                : VIDEO_DURATIONS
+              ).map((d) => (
                 <button
                   key={d}
                   type="button"
@@ -4074,17 +6543,174 @@ function GenPanel({
                   {d} 秒
                 </button>
               ))}
+              {selectedEngine && (
+                <span className="text-xs text-[var(--dim)]">
+                  外接平台只开放 5/10 秒，15-30 秒长段用内置 Video 2
+                </span>
+              )}
             </>
           )}
         </div>
+
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <span className="text-xs text-[var(--dim)]">分辨率</span>
+          {(kind === "video"
+            ? (["standard", "high"] as ResolutionTier[])
+            : RESOLUTION_TIERS
+          ).map((t) => (
+            <button
+              key={t}
+              type="button"
+              aria-label={`分辨率 ${resolutionLabel(t, kind)}`}
+              aria-pressed={resolution === t}
+              disabled={generating}
+              onClick={() => onPatch(node.id, { resolution: t })}
+              className={chipCls(resolution === t)}
+            >
+              {resolutionLabel(t, kind)}
+            </button>
+          ))}
+          {selectedEngine ? (
+            <span className="text-xs text-[var(--dim)]">
+              外部平台按自己的规格出图/出片，分辨率档位只作参考
+            </span>
+          ) : (
+            <>
+              {kind === "image" && resolution !== "standard" && (
+                <span className="text-xs text-[var(--dim)]">
+                  {resolution === "ultra"
+                    ? "成品长边 3840px，走后台生成并放大校验，稍慢"
+                    : "成品长边 2560px，走后台生成并放大校验，稍慢"}
+                </span>
+              )}
+              {kind === "video" && (
+                <span className="text-xs text-[var(--dim)]">
+                  {resolution === "high"
+                    ? "原生 720p 放大锐化到 1080p 尺寸交付（非原生高清）"
+                    : "原生 720p/24fps"}
+                </span>
+              )}
+            </>
+          )}
+        </div>
+
+        {kind === "video" && (
+          <>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-[var(--dim)]">同步声音</span>
+              {(
+                [
+                  ["dialogue", "对白"],
+                  ["ambient", "环境声"],
+                  ["music", "配乐"],
+                ] as const
+              ).map(([key, label]) => {
+                const audio = node.audioOpts ?? ["dialogue", "ambient"];
+                const active = audio.includes(key);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-label={`同步声音 ${label}`}
+                    aria-pressed={active}
+                    disabled={generating}
+                    onClick={() =>
+                      onPatch(node.id, {
+                        audioOpts: active
+                          ? audio.filter((a) => a !== key)
+                          : [...audio, key],
+                      })
+                    }
+                    className={chipCls(active)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+              <span className="text-xs text-[var(--dim)]">
+                声音与画面同步生成；台词写在提示词里
+              </span>
+            </div>
+            <ShotTimelineEditor
+              key={duration}
+              duration={duration}
+              disabled={generating}
+              onApply={(block) => {
+                const cleaned = prompt
+                  .replace(/【分镜时间轴】[^【]*/g, "")
+                  .trim();
+                onPromptChange(
+                  node.id,
+                  cleaned ? `${cleaned}\n${block}` : block,
+                );
+              }}
+            />
+            {node.blobKey && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="延长这段视频"
+                  disabled={generating}
+                  onClick={() => onDeriveVideo("extend")}
+                  className={chipCls(false)}
+                >
+                  延长片段
+                </button>
+                <button
+                  type="button"
+                  aria-label="用文字修改这段视频"
+                  disabled={generating}
+                  onClick={() => onDeriveVideo("edit")}
+                  className={chipCls(false)}
+                >
+                  文字改视频
+                </button>
+                <span className="text-xs text-[var(--dim)]">
+                  原片作参考视频连入新节点，原节点不动
+                </span>
+              </div>
+            )}
+            {node.genMode && node.genMode !== "normal" && (
+              <p className="mt-1.5 text-xs text-[var(--dim)]">
+                {node.genMode === "extend"
+                  ? "延长节点：连入的原片作参考视频，从结尾无缝继续"
+                  : "改视频节点：连入的原片作参考视频，按文字要求修改"}
+              </p>
+            )}
+          </>
+        )}
+
+        {kind === "image" && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              aria-label="填入角色参考表提示词"
+              disabled={generating}
+              onClick={() => {
+                const sheet =
+                  "角色参考表（锁角色用）：同一角色四格——正面全身、侧面全身、背面全身、面部表情特写（喜/怒/惊/平静），同一张脸、同一发型服装配饰、同一体型，纯色背景，标注不要文字。角色描述：（在这里写长相/发型/服装）";
+                onPromptChange(
+                  node.id,
+                  prompt.trim() ? `${prompt.trim()}\n${sheet}` : sheet,
+                );
+              }}
+              className={chipCls(false)}
+            >
+              角色参考表模板
+            </button>
+            <span className="text-xs text-[var(--dim)]">
+              生成后连到视频节点作参考，跨镜锁住长相服装
+            </span>
+          </div>
+        )}
 
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
           <span className="text-xs text-[var(--dim)]">参考</span>
           {refs.length === 0 ? (
             <span className="text-xs leading-relaxed text-[var(--dim)]">
               {addableRefs.length
-                ? "暂无。点下方「添加参考」选一张画布上的图，或从其他节点两侧的圆点拖一条线到这个节点。"
-                : "暂无。先用下方「上传」加一张图，或从左上角「素材库」把素材放到画布上，再从图片连线过来，图片会作视觉参考。"}
+                ? `暂无。点下方「添加参考」选画布上的节点，或拖连线进来。内置最多 ${MAX_REF_IMAGES} 张参考图、${MAX_REF_VIDEOS} 段参考视频、${MAX_REF_AUDIOS} 段参考音频。`
+                : "暂无。先用下方「上传」加图/视频/音频，或从左上角「素材库」把素材放到画布上，再连线过来作参考。"}
             </span>
           ) : (
             refs.map(({ edge, node: rn }) => (
@@ -4135,14 +6761,21 @@ function GenPanel({
             <>
               <span className="flex items-center gap-2 text-sm text-[var(--dim)]">
                 <Loader2 size={15} className="animate-spin text-[var(--accent)]" />
-                {kind === "video"
-                  ? "Muse 正在后台生成视频，约几分钟…"
-                  : "正在生成图片…"}
+                {job?.providerName
+                  ? `${job.providerName} 正在生成${kind === "video" ? "视频" : "图片"}…`
+                  : kind === "video"
+                    ? "Muse 正在后台生成视频，约几分钟…"
+                    : "正在生成图片…"}
+                {job?.progressNote && (
+                  <span className="text-xs">{job.progressNote}</span>
+                )}
                 {waitedMs != null && (
                   <span className="shrink-0 text-xs">
                     已等待{formatWait(waitedMs)}
                     {waitedLong
-                      ? "，超过 15 分钟会自动判失败，到时点重新生成即可"
+                      ? job?.providerName
+                        ? "，超过 30 分钟会自动判失败，到时点重新生成即可"
+                        : "，超过 60 分钟会自动判失败，到时点重新生成即可"
                       : ""}
                   </span>
                 )}
